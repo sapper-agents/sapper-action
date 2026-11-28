@@ -519,7 +519,7 @@ describe("paying per run, checked before the wallet signs or sends", () => {
     }
   });
 
-  test("an RPC endpoint on another chain, or one that does not answer, is refused without naming it", async () => {
+  test("an RPC endpoint on another chain is refused before anything is sent", async () => {
     const wrong = rpc(1);
     try {
       const logs: string[] = [];
@@ -529,12 +529,17 @@ describe("paying per run, checked before the wallet signs or sends", () => {
     } finally {
       wrong.stop();
     }
+  });
 
+  test("an approval that does not go through names the chain, never the RPC endpoint", async () => {
     const logs: string[] = [];
     const github = githubApi();
     expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_APPROVE: "true", SAPPER_RPC_URL: "http://127.0.0.1:1/v2/rpc-secret" }).env, io(permit2Api({ to: ELYSIUM_USDC, data: approveData(PERMIT2) }), github, logs))).toBe(1);
-    const shown = [...logs, github.comments[0]!.body].join("\n");
-    expect(shown).toContain("The Permit2 approval did not go through");
+    const [error] = logs.filter((l) => l.startsWith("::error::"));
+    expect(error).toMatch(/^::error::Sapper did not start the check: The Permit2 approval on chain 99901 did not go through: .+ Nothing was charged\.$/);
+    expect(error).not.toMatch(/https?:|127\.0\.0\.1|rpc-secret/);
+    const shown = [...logs, github.comments[0]!.body, JSON.stringify(checkPatches(github))].join("\n");
+    expect(shown).toContain("The Permit2 approval on chain 99901 did not go through");
     expect(shown).not.toContain("rpc-secret");
     expect(shown).not.toContain("127.0.0.1");
     expect(shown).not.toContain(privateKeyToAccount(PAYMENT_KEY).address);

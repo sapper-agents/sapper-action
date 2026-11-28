@@ -231,7 +231,7 @@ export class Sapper {
       if (receipt.status !== "success") throw new Refused(`The Permit2 approval ${hash} reverted. Nothing was charged.`, 412);
     } catch (err) {
       if (err instanceof Refused) throw err;
-      throw new Refused(`The Permit2 approval did not go through: ${reason(err)} Nothing was charged.`, 412);
+      throw new Refused(`The Permit2 approval on chain ${tx.chainId} did not go through: ${reason(err)} Nothing was charged.`, 412);
     }
   }
 
