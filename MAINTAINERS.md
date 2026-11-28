@@ -8,18 +8,21 @@ Last synced from monorepo commit `a092cbedc4a13ddfdff8726decb09cdaddfa164f`.
 
 | Here | Monorepo |
 |---|---|
-| `action.yml`, `src/`, `dist/`, `example/`, `bun.lock` | the same paths under `integrations/github-action/` |
+| `action.yml`, `src/`, `dist/`, `example/` | the same paths under `integrations/github-action/` |
 | `package.json`, `README.md`, `tsconfig.json` | the same files, with this repository's metadata, test setup and availability note added |
-| `test/`, `LICENSE`, `MAINTAINERS.md`, `.github/` | kept here |
-
-`src/pay.ts` names its sibling copies by their public paths in sapper-sdk; the monorepo copy names the monorepo paths. The code is the same.
+| `src/pay.ts` | the same code; its comments name the sibling copies by their public paths in sapper-sdk, where the monorepo copy names monorepo paths |
+| `bun.lock`, `.gitignore`, `test/`, `LICENSE`, `MAINTAINERS.md`, `.github/` | kept here |
 
 ## Syncing
 
 ```sh
 git -C <monorepo> archive <commit> integrations/github-action | tar -x --strip-components=2 -C .
-git checkout -- package.json README.md tsconfig.json   # keep this repository's versions, then merge any change by hand
-bun install && bun test && bun run build && git diff --exit-code -- dist
+# Keep this repository's versions of these files, then merge any code change in them by hand.
+git checkout -- package.json README.md tsconfig.json bun.lock .gitignore src/pay.ts
+# Nothing private may come back in a comment.
+! grep -rnE "integrations/|services/|web/" src action.yml example README.md
+bun install --frozen-lockfile && bun run typecheck && bun test && bun run build
+git diff
 ```
 
 A fix made here goes into `integrations/github-action` in the same form, so the next sync carries it back.

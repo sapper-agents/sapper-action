@@ -1,16 +1,27 @@
+import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import { ConfigError, request } from "./config";
 import { fromEnv, Publisher } from "./github";
-import { comment, FAIL_ON, refusal, summary, verdict, type FailOn, type Preflight } from "./render";
+import { comment, FAIL_ON, publicOnly, refusal, safeUrl, summary, verdict, type FailOn, type Preflight } from "./render";
 import { LANE_KINDS, type LaneKind } from "./pay";
 import { dollarUnits, NeedsApproval, Refused, Sapper, type Auth, type Started } from "./sapper";
 
 type Env = NodeJS.ProcessEnv;
-type Io = { log: (line: string) => void; sapperFetch?: typeof fetch; githubFetch?: typeof fetch; intervalMs?: number };
+type Io = { log: (line: string) => void; sapperFetch?: typeof fetch; githubFetch?: typeof fetch; intervalMs?: number; retryMs?: number };
 
 const CHECK = "Sapper preflight";
+const UNFINISHED = "Sapper could not finish this check, so nothing is confirmed either way. The job log says what stopped it. Run the check again; if it stops again, see https://sapperagents.com/status.";
+
+// Escaped as @actions/core escapes command data, so text from a reply cannot end the line and start a command.
+export const annotation = (kind: "error" | "warning" | "notice", message: string) => `::${kind}::${message.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")}`;
+
+const flag = (value: string | undefined, fallback: boolean) => {
+  const v = (value ?? "").trim().toLowerCase();
+  return v === "true" ? true : v === "false" ? false : fallback;
+};
 
 function units(amount: string) {
   try {
@@ -20,24 +31,42 @@ function units(amount: string) {
   }
 }
 
+// Trimmed and 0x-prefixed, or null. The curve is checked here because viem's own error repeats the key.
+function paymentKey(raw: string) {
+  const text = raw.trim();
+  const key = (text.startsWith("0x") ? text : `0x${text}`) as Hex;
+  if (!/^0x[0-9a-fA-F]{64}$/.test(key)) return null;
+  try {
+    privateKeyToAccount(key);
+    return key;
+  } catch {
+    return null;
+  }
+}
+
 // token: budget (default) or scan-time. payment-key: x402 (default) or scan-time.
 export function authFromEnv(env: Env): Auth | string | null {
   const payWith = (env.SAPPER_PAY_WITH || "").toLowerCase();
   const lane = (env.SAPPER_LANE || "").toLowerCase();
   if (lane && !LANE_KINDS.includes(lane as LaneKind)) return `lane must be one of ${LANE_KINDS.join(", ")}.`;
+  if (env.SAPPER_TOKEN && env.SAPPER_PAYMENT_KEY) return "Set token or payment-key, and leave the other empty.";
   if (env.SAPPER_TOKEN) {
     if (payWith && payWith !== "budget" && payWith !== "scan-time") return "With a CI token, pay-with is budget or scan-time.";
     return { token: env.SAPPER_TOKEN, payWith: payWith === "scan-time" ? "scan-time" : "budget" };
   }
   if (env.SAPPER_PAYMENT_KEY) {
     if (payWith && payWith !== "x402" && payWith !== "scan-time") return "With a payment key, pay-with is x402 or scan-time.";
+    const key = paymentKey(env.SAPPER_PAYMENT_KEY);
+    if (!key) return "payment-key must be a wallet's private key: 64 hex characters, with or without 0x.";
+    const disclosureKey = env.SAPPER_DISCLOSURE_KEY?.trim();
+    if (disclosureKey && !/^[A-Za-z0-9_-]{43}$/.test(disclosureKey)) return "disclosure-key must be a public key of 43 base64url characters.";
     return {
-      paymentKey: env.SAPPER_PAYMENT_KEY as Hex,
+      paymentKey: key,
       payWith: payWith === "scan-time" ? "scan-time" : "x402",
       maxPrice: units(env.SAPPER_MAX_PRICE || "25"),
       ...(lane ? { lane: lane as LaneKind } : {}),
-      ...(env.SAPPER_DISCLOSURE_KEY ? { disclosureKey: env.SAPPER_DISCLOSURE_KEY } : {}),
-      ...(env.SAPPER_APPROVE === "true" ? { approve: env.SAPPER_RPC_URL ? { rpc: env.SAPPER_RPC_URL } : {} } : {}),
+      ...(disclosureKey ? { disclosureKey } : {}),
+      ...(flag(env.SAPPER_APPROVE, false) ? { approve: env.SAPPER_RPC_URL ? { rpc: env.SAPPER_RPC_URL } : {} } : {}),
     };
   }
   return null;
@@ -47,91 +76,113 @@ function write(file: string | undefined, text: string) {
   if (file) appendFileSync(file, text);
 }
 
-// Returns the exit code: 1 when a confirmed finding reaches the fail-on severity or Sapper refused the
-// request, 0 otherwise.
+// The heredoc form GitHub reads, with a delimiter no value can contain.
+function setOutputs(file: string | undefined, values: Record<string, string>) {
+  const end = `ghadelimiter_${randomUUID()}`;
+  write(file, Object.entries(values).map(([name, value]) => `${name}<<${end}\n${value}\n${end}\n`).join(""));
+}
+
+// Returns the exit code: 1 when a confirmed finding reaches the fail-on severity, Sapper refused the request or
+// the check stopped on an error, 0 otherwise.
 export async function run(env: Env, io: Io): Promise<number> {
-  const failOn = (env.SAPPER_FAIL_ON || "high").toLowerCase() as FailOn;
-  if (!FAIL_ON.includes(failOn)) {
-    io.log(`::error::fail-on must be one of ${FAIL_ON.join(", ")}`);
+  const error = (message: string) => {
+    io.log(annotation("error", message));
     return 1;
-  }
+  };
+  const failOn = (env.SAPPER_FAIL_ON || "high").toLowerCase() as FailOn;
+  if (!FAIL_ON.includes(failOn)) return error(`fail-on must be one of ${FAIL_ON.join(", ")}`);
+  const minutes = Number(env.SAPPER_TIMEOUT_MINUTES || 30);
+  if (!Number.isFinite(minutes) || minutes < 1 || minutes > 360) return error(`timeout-minutes must be a number of minutes from 1 to 360, got ${env.SAPPER_TIMEOUT_MINUTES}.`);
+  const api = env.SAPPER_API || "https://api.sapperagents.com";
+  if (!safeUrl(api)) return error("api-url must be an https URL. Plain http works only on localhost or 127.0.0.1.");
+
   const gh = fromEnv(env, env.GITHUB_TOKEN ?? "");
   const publish = new Publisher(gh, io.githubFetch);
-  const sapper = new Sapper(env.SAPPER_API || "https://api.sapperagents.com", io.sapperFetch);
-  const flush = () => publish.warnings.splice(0).forEach((w) => io.log(`::warning::${w}`));
+  const sapper = new Sapper(api, io.sapperFetch);
+  const flush = () => publish.warnings.splice(0).forEach((w) => io.log(annotation("warning", w)));
+  const commenting = flag(env.SAPPER_COMMENT, true);
 
   let auth: Auth;
   let found: Auth | string | null;
   try {
     found = authFromEnv(env);
   } catch (err) {
-    io.log(`::error::${(err as Error).message}`);
-    return 1;
+    return error((err as Error).message);
   }
-  if (typeof found === "string") {
-    io.log(`::error::${found}`);
-    return 1;
-  }
+  if (typeof found === "string") return error(found);
   if (found) auth = found;
   else if (gh.fromFork) {
-    io.log("::notice::Sapper skipped this pull request: it comes from a fork, and GitHub does not pass secrets to workflows run for forks.");
+    io.log(annotation("notice", "Sapper skipped this pull request: it comes from a fork, and GitHub does not pass secrets to workflows run for forks."));
     return 0;
-  } else {
-    io.log("::error::Set token (a CI token from the Sapper console) or payment-key (a wallet that pays per run).");
-    return 1;
-  }
+  } else if (env.GITHUB_ACTOR === "dependabot[bot]") {
+    io.log(annotation("notice", "Sapper skipped this pull request: Dependabot opened it, and GitHub does not pass Actions secrets to workflows Dependabot starts."));
+    return 0;
+  } else return error("Set token (a CI token from the Sapper console) or payment-key (a wallet that pays per run).");
 
   let body;
   try {
     const chainId = env.SAPPER_CHAIN_ID ? Number(env.SAPPER_CHAIN_ID) : undefined;
     if (chainId !== undefined && (!Number.isInteger(chainId) || chainId <= 0)) throw new ConfigError(`chain-id must be a chain id such as 99901, got ${env.SAPPER_CHAIN_ID}.`);
-    body = request(resolve(env.SAPPER_DIRECTORY || "."), env.SAPPER_CONFIG || "sapper.json", {
+    const context = {
       ...(gh.repository ? { repository: gh.repository } : {}),
       ...(gh.ref ? { ref: gh.ref } : {}),
       ...(/^[0-9a-f]{7,64}$/.test(gh.sha) ? { sha: gh.sha } : {}),
       ...(gh.pullRequest !== null ? { pullRequest: gh.pullRequest } : {}),
       ...(gh.runUrl ? { runUrl: gh.runUrl } : {}),
-    });
+    };
+    body = request(resolve(env.SAPPER_DIRECTORY || "."), env.SAPPER_CONFIG || "sapper.json", context, (w) => io.log(annotation("warning", w)));
     if (chainId) body = { ...body, chainId };
   } catch (err) {
-    io.log(`::error::${(err as Error).message}`);
-    return 1;
+    return error((err as Error).message);
   }
 
   const check = await publish.startCheck(CHECK);
-  let started: Started;
+  const post = async (p: Preflight) => {
+    if (commenting) await publish.upsertComment(comment(p, { failOn, sha: gh.sha }));
+  };
   try {
-    started = await sapper.start(body, auth);
-  } catch (err) {
-    if (!(err instanceof Refused)) throw err;
-    if (err instanceof NeedsApproval) {
-      const steps = `Send this transaction from the paying wallet on chain ${err.approve.chainId}, then run the check again (or set approve-permit2: true): to ${err.approve.to}, data ${err.approve.data}`;
-      io.log(`::warning::${err.message} ${steps}`);
-      await publish.finishCheck(check, "neutral", "Waiting for a Permit2 approval", `${err.message}\n\n${steps}`);
-      flush();
+    let started: Started;
+    try {
+      started = await sapper.start(body, auth);
+    } catch (err) {
+      if (!(err instanceof Refused)) throw err;
+      if (err instanceof NeedsApproval) {
+        const steps = `Send this transaction from the paying wallet on chain ${err.approve.chainId}, then run the check again (or set approve-permit2: true): to ${err.approve.to}, data ${err.approve.data}`;
+        io.log(annotation("error", `${err.message} ${steps}`));
+        // action_required sends the reader to details_url; without the workflow run's link there is nowhere to send them.
+        await publish.finishCheck(check, gh.runUrl ? "action_required" : "failure", "Waiting for a Permit2 approval", `${err.message}\n\n${steps}`, gh.runUrl || undefined);
+        return 1;
+      }
+      io.log(annotation("error", `Sapper did not start the check: ${err.message}`));
+      await publish.finishCheck(check, "failure", "Not started", err.message);
+      if (commenting) await publish.upsertComment(refusal(err.message, gh.sha));
       return 1;
     }
-    io.log(`::error::Sapper did not start the check: ${err.message}`);
-    await publish.finishCheck(check, "failure", "Not started", err.message);
-    if (env.SAPPER_COMMENT !== "false") await publish.upsertComment(refusal(err.message, gh.sha));
-    flush();
+    io.log(`Sapper preflight ${started.id} started${started.chain ? ` on ${started.chain}` : ""}${started.paid ? `, paid ${started.paid}` : ", on your monthly compute budget"}.`);
+
+    const reply = await sapper.wait(started.id, {
+      timeoutMs: minutes * 60_000,
+      intervalMs: io.intervalMs ?? 10_000,
+      retryMs: io.retryMs,
+      onChange: async (p) => (p.status === "queued" || p.status === "scanning" ? post(p) : undefined),
+    });
+    if (!reply.findings || typeof reply.findings !== "object") throw new Error("Sapper's finished reply carried no findings.");
+    const result = publicOnly(reply);
+    const v = verdict(result, failOn);
+    const text = summary(result, { failOn, sha: gh.sha });
+    write(env.GITHUB_STEP_SUMMARY, text);
+    setOutputs(env.GITHUB_OUTPUT, { result: result.status, "report-url": result.report, critical: String(result.findings.Critical), high: String(result.findings.High) });
+    await publish.finishCheck(check, v.conclusion, v.title, text, result.report || undefined);
+    await post(result);
+    io.log(`Sapper preflight: ${v.title}.${result.report ? ` ${result.report}` : ""}`);
+    if (v.failed) io.log(annotation("error", `Sapper confirmed a finding at or above ${failOn}. Open the sealed report: ${result.report}`));
+    return v.failed ? 1 : 0;
+  } catch (err) {
+    io.log(annotation("error", `Sapper preflight stopped: ${err instanceof Error ? err.message : String(err)}`));
+    await publish.finishCheck(check, "failure", "Check did not finish", UNFINISHED);
+    if (commenting) await publish.upsertComment(refusal(UNFINISHED, gh.sha, "Check did not finish"));
     return 1;
+  } finally {
+    flush();
   }
-  io.log(`Sapper preflight ${started.id} started${started.chain ? ` on ${started.chain}` : ""}${started.paid ? `, paid ${started.paid}` : ", on your monthly compute budget"}.`);
-
-  const post = async (p: Preflight) => {
-    if (env.SAPPER_COMMENT !== "false") await publish.upsertComment(comment(p, { failOn, sha: gh.sha }));
-  };
-  const timeoutMs = Number(env.SAPPER_TIMEOUT_MINUTES || 30) * 60_000;
-  const result = await sapper.wait(started.id, { timeoutMs, intervalMs: io.intervalMs ?? 10_000, onChange: async (p) => (p.status === "queued" || p.status === "scanning" ? post(p) : undefined) });
-
-  const v = verdict(result, failOn);
-  await publish.finishCheck(check, v.conclusion, v.title, summary(result, { failOn, sha: gh.sha }), result.report || undefined);
-  await post(result);
-  write(env.GITHUB_STEP_SUMMARY, summary(result, { failOn, sha: gh.sha }));
-  write(env.GITHUB_OUTPUT, [`result=${result.status}`, `report-url=${result.report}`, ...Object.entries(result.findings).map(([s, n]) => `${s.toLowerCase()}=${n}`)].join("\n") + "\n");
-  flush();
-  io.log(`Sapper preflight: ${v.title}. ${result.report}`);
-  if (v.failed) io.log(`::error::Sapper confirmed a finding at or above ${failOn}. Open the sealed report: ${result.report}`);
-  return v.failed ? 1 : 0;
 }

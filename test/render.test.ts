@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { comment, MARKER, publicOnly, refusal, summary, verdict, type Preflight } from "../src/render";
+import { comment, MARKER, publicOnly, refusal, safeUrl, summary, verdict, type Preflight } from "../src/render";
 
 const TITLE = "Anyone can take over the vault";
 const SUMMARY = "initialize can be called a second time by any account";
@@ -71,5 +71,18 @@ describe("verdicts", () => {
     expect(p.contracts).toEqual(["RewardsVault"]);
     expect(p.chain).toBeUndefined();
     expect(Object.keys(p).sort()).toEqual(["chainId", "contracts", "findings", "forkBlock", "id", "report", "rules", "status"]);
+  });
+});
+
+describe("the report link", () => {
+  test("is an https URL with nothing that renders or runs, or it is dropped", () => {
+    expect(safeUrl("https://sapperagents.com/dashboard#ci/run-1")).toBe("https://sapperagents.com/dashboard#ci/run-1");
+    expect(safeUrl("http://localhost:5200/dashboard")).toBe("http://localhost:5200/dashboard");
+    expect(safeUrl("https://sapperagents.com/x)**Critical**")).toBe("https://sapperagents.com/x%29**Critical**");
+    for (const bad of ["http://sapperagents.com/", "http://localhost.evil.test/", "javascript:alert(1)", "https://sapperagents.com/a b", "https://sapperagents.com/\u0007", `https://sapperagents.com/${"a".repeat(2048)}`, "", undefined, 7]) expect(safeUrl(bad)).toBe("");
+  });
+
+  test("a confirmed finding names the staked Checker that replayed it", () => {
+    expect(comment(leaky, { failOn: "high" })).toContain("A staked Checker replayed each finding from scratch on a fresh fork.");
   });
 });

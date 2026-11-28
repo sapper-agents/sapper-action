@@ -16,16 +16,16 @@ inputs:
     description: How a run is paid. With a token, budget (default) or scan-time. With a payment key, x402 (default) or scan-time.
     required: false
   lane:
-    description: The x402 lane a payment key pays on, one of base, elysium, sapr or home. Defaults to the first lane Sapper offers that the key can pay.
+    description: The x402 lane a payment key pays on, one of base, elysium, sapr or home. Defaults to the first lane Sapper offers that the key can pay; $SAPR pays only when this is sapr.
     required: false
   max-price:
-    description: Most the action will pay for one run, in US dollars, when paying per run.
+    description: Most the action will pay for one run, in US dollars, when paying per run. On the sapr lane it is checked against Sapper's own quote.
     default: "25"
   approve-permit2:
     description: Send the one Permit2 approval a lane on Elysium needs from the paying wallet, then pay. Without it the run stops and prints the approval to send.
     default: "false"
   rpc-url:
-    description: RPC endpoint for the Permit2 approval. Defaults to the chain's public endpoint.
+    description: RPC endpoint for the Permit2 approval. Defaults to the chain's public endpoint. Pass it from a secret when the URL carries a provider key.
     required: false
   chain-id:
     description: The chain the contracts deploy onto for the check. Defaults to Sapper's home chain.
@@ -46,7 +46,7 @@ inputs:
     description: Post the result as one pull request comment, updated in place on each run.
     default: "true"
   timeout-minutes:
-    description: How long to wait for the result.
+    description: How long to wait for the result, in minutes from 1 to 360.
     default: "30"
   foundry-version:
     description: Foundry version to build with.
@@ -79,13 +79,17 @@ runs:
   using: composite
   steps:
     - if: inputs.skip-build != 'true'
-      uses: foundry-rs/foundry-toolchain@v1
+      uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
       with:
         version: ${{ inputs.foundry-version }}
     - if: inputs.skip-build != 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: forge build
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 24
+        package-manager-cache: false
     - id: sapper
       shell: bash
       run: node "$GITHUB_ACTION_PATH/dist/index.mjs"

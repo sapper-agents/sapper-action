@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { ConfigError, request, toWei } from "../src/config";
+import { ConfigError, preflightBody, request, toWei } from "../src/config";
 import { buildExample, EXAMPLE } from "./example";
 
 beforeAll(buildExample, 120_000);
@@ -59,5 +59,32 @@ describe("sapper.json", () => {
     writeFileSync(join(dir, "sapper.json"), JSON.stringify({ contracts: [{ name: "Missing" }], out: "out" }));
     Bun.spawnSync(["mkdir", "-p", join(dir, "out")]);
     expect(() => request(dir, "sapper.json", {})).toThrow("No artifact for Missing");
+  });
+});
+
+describe("sources", () => {
+  test("only files inside the project are read, even when a sibling folder shares its name", () => {
+    const base = mkdtempSync(join(tmpdir(), "sapper-action-"));
+    const root = join(base, "project");
+    for (const dir of [join(root, "src"), join(root, "out", "Vault.sol"), join(base, "project-keys")]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(root, "src", "Vault.sol"), "contract Vault {}");
+    writeFileSync(join(base, "project-keys", "Keys.sol"), "secret");
+    writeFileSync(join(base, "Outside.sol"), "secret");
+    const metadata = { sources: { "src/Vault.sol": {}, "../project-keys/Keys.sol": {}, "../Outside.sol": {}, [join(base, "Outside.sol")]: {} } };
+    writeFileSync(join(root, "out", "Vault.sol", "Vault.json"), JSON.stringify({ abi: [], bytecode: { object: "0x6080" }, metadata }));
+    writeFileSync(join(root, "sapper.json"), JSON.stringify({ contracts: [{ name: "Vault" }] }));
+    expect(Object.keys(request(root, "sapper.json", {}).contracts[0]!.source)).toEqual(["src/Vault.sol"]);
+  });
+
+  test("sources past the size limit are cut, with a warning", () => {
+    const warnings: string[] = [];
+    const compiled = () => ({ bytecode: "0x6080", abi: [], sources: { "src/A.sol": "a".repeat(100_000), "src/B.sol": "b".repeat(30_000), "src/C.sol": "c" } });
+    const body = preflightBody({ contracts: [{ name: "A" }] }, { root: ".", label: "sapper.json", compiled, context: {}, warn: (w) => warnings.push(w) });
+    expect(Object.values(body.contracts[0]!.source).join("")).toHaveLength(120_000);
+    expect(warnings).toEqual(["Your sources pass 120,000 characters, so the Breaker reads only the first 120,000. The compiled contracts are sent in full."]);
+
+    const quiet: string[] = [];
+    preflightBody({ contracts: [{ name: "A" }] }, { root: ".", label: "sapper.json", compiled: () => ({ bytecode: "0x6080", abi: [], sources: { "src/A.sol": "a" } }), context: {}, warn: (w) => quiet.push(w) });
+    expect(quiet).toEqual([]);
   });
 });

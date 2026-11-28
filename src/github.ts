@@ -39,6 +39,7 @@ export class Publisher {
   private async call(method: string, path: string, body?: unknown) {
     const res = await this.fetcher(`${this.gh.api}${path}`, {
       method,
+      signal: AbortSignal.timeout(30_000),
       headers: { authorization: `Bearer ${this.gh.token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "content-type": "application/json", "user-agent": "sapper-action" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -56,9 +57,9 @@ export class Publisher {
     }
   }
 
-  startCheck(name: string, detailsUrl?: string) {
+  startCheck(name: string) {
     return this.attempt("create the check run (the workflow needs `checks: write`)", async () => {
-      const run = (await this.call("POST", `/repos/${this.gh.repository}/check-runs`, { name, head_sha: this.gh.sha, status: "in_progress", started_at: new Date().toISOString(), ...(detailsUrl ? { details_url: detailsUrl } : {}) })) as { id: number };
+      const run = (await this.call("POST", `/repos/${this.gh.repository}/check-runs`, { name, head_sha: this.gh.sha, status: "in_progress", started_at: new Date().toISOString() })) as { id: number };
       return run.id;
     });
   }
@@ -70,14 +71,15 @@ export class Publisher {
     );
   }
 
-  // One comment per pull request, found by its marker and edited in place on every run.
+  // One comment per pull request, found by its marker and edited in place on every run. Only the workflow's
+  // own bot comment is edited, so a person quoting the marker never has their comment overwritten.
   upsertComment(body: string) {
     const pr = this.gh.pullRequest;
     if (pr === null) return Promise.resolve(null);
     return this.attempt("write the pull request comment (the workflow needs `pull-requests: write`)", async () => {
       for (let page = 1; page <= 20; page++) {
-        const comments = (await this.call("GET", `/repos/${this.gh.repository}/issues/${pr}/comments?per_page=100&page=${page}`)) as { id: number; body?: string }[];
-        const mine = comments.find((c) => c.body?.startsWith(MARKER));
+        const comments = (await this.call("GET", `/repos/${this.gh.repository}/issues/${pr}/comments?per_page=100&page=${page}`)) as { id: number; body?: string; user?: { login?: string; type?: string } }[];
+        const mine = comments.find((c) => c.body?.startsWith(MARKER) && c.user?.login === "github-actions[bot]" && c.user.type === "Bot");
         if (mine) return this.call("PATCH", `/repos/${this.gh.repository}/issues/comments/${mine.id}`, { body });
         if (comments.length < 100) break;
       }

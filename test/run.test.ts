@@ -2,7 +2,9 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { encodeFunctionData, erc20Abi, maxUint256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { PERMIT2 } from "../src/pay";
 import type { Preflight } from "../src/render";
 import { run } from "../src/run";
 import { buildExample, EXAMPLE } from "./example";
@@ -20,8 +22,9 @@ const preflight = (status: Preflight["status"], findings = { Critical: 0, High: 
 
 type Call = { method: string; path: string; headers: Record<string, string>; body: Record<string, unknown> | null };
 
-// Sapper's API as the action sees it: POST /preflight, then the run's status until it finishes.
-function sapperApi(opts: { statuses: Preflight[]; start?: (call: Call) => Response }) {
+// Sapper's API as the action sees it: POST /preflight, then the run's status until it finishes. `poll` answers
+// the nth status request instead of `statuses`.
+function sapperApi(opts: { statuses: Preflight[]; start?: (call: Call) => Response; poll?: (n: number) => Response; disclosure?: () => Response }) {
   const calls: Call[] = [];
   let polls = 0;
   const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -29,18 +32,20 @@ function sapperApi(opts: { statuses: Preflight[]; start?: (call: Call) => Respon
     const call: Call = { method: init?.method ?? "GET", path: u.pathname + u.search, headers: Object.fromEntries(new Headers(init?.headers).entries()), body: init?.body ? JSON.parse(String(init.body)) : null };
     calls.push(call);
     if (u.pathname === "/chains") return Response.json({ chains: [{ id: 4663, name: "Robinhood Chain" }] });
-    if (u.pathname === "/disclosure/message") return Response.json({ message: "Open my Sapper reports" });
+    if (u.pathname === "/disclosure/message") return opts.disclosure ? opts.disclosure() : Response.json({ message: "Open my Sapper reports" });
     if (u.pathname === "/preflight" && call.method === "POST") return opts.start ? opts.start(call) : Response.json({ id: "run-1", chain: "Robinhood Chain" }, { status: 202 });
-    if (u.pathname === "/preflight/run-1") return Response.json(opts.statuses[Math.min(polls++, opts.statuses.length - 1)]);
+    if (u.pathname === "/preflight/run-1") return opts.poll ? opts.poll(polls++) : Response.json(opts.statuses[Math.min(polls++, opts.statuses.length - 1)]);
     return Response.json({ error: "not found" }, { status: 404 });
   }) as typeof fetch;
   return { calls, fetcher };
 }
 
-// GitHub's REST API for one pull request: check runs and issue comments.
-function githubApi() {
+const BOT = { login: "github-actions[bot]", type: "Bot" };
+
+// GitHub's REST API for one pull request: check runs and issue comments, posted as the workflow's bot.
+function githubApi(seed: { id: number; body: string; user: { login: string; type: string } }[] = []) {
   const calls: Call[] = [];
-  const comments: { id: number; body: string }[] = [];
+  const comments = [...seed];
   const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
     const u = new URL(String(url));
     const method = init?.method ?? "GET";
@@ -50,7 +55,7 @@ function githubApi() {
     if (u.pathname.includes("/check-runs/")) return Response.json({ id: 7 });
     if (u.pathname.endsWith("/issues/42/comments") && method === "GET") return Response.json(comments);
     if (u.pathname.endsWith("/issues/42/comments")) {
-      comments.push({ id: comments.length + 1, body: body.body });
+      comments.push({ id: comments.length + 1, body: body.body, user: BOT });
       return Response.json(comments.at(-1), { status: 201 });
     }
     const edit = /\/issues\/comments\/(\d+)$/.exec(u.pathname);
@@ -61,6 +66,15 @@ function githubApi() {
     return new Response("not found", { status: 404 });
   }) as typeof fetch;
   return { calls, comments, fetcher };
+}
+
+const checkPatches = (github: ReturnType<typeof githubApi>) => github.calls.filter((c) => c.method === "PATCH" && c.path.includes("/check-runs/")).map((c) => c.body!);
+
+// GITHUB_OUTPUT, read back from the name<<delimiter form.
+function outputs(file: string) {
+  const found: Record<string, string> = {};
+  for (const m of readFileSync(file, "utf8").matchAll(/^([\w-]+)<<(\S+)\n([\s\S]*?)\n\2$/gm)) found[m[1]!] = m[3]!;
+  return found;
 }
 
 function workflow(env: Record<string, string> = {}, fork = false) {
@@ -103,9 +117,7 @@ describe("a pull request check", () => {
     expect(github.calls.find((c) => c.method === "PATCH" && c.path.includes("/check-runs/"))!.body!.conclusion).toBe("failure");
 
     const output = readFileSync(w.files.output, "utf8");
-    expect(output).toContain("result=found");
-    expect(output).toContain("critical=1");
-    expect(output).toContain("report-url=https://sapperagents.com/dashboard#ci/run-1");
+    expect(outputs(w.files.output)).toEqual({ result: "found", "report-url": "https://sapperagents.com/dashboard#ci/run-1", critical: "1", high: "0" });
 
     const published = [readFileSync(w.files.summary, "utf8"), output, ...github.comments.map((c) => c.body), ...github.calls.map((c) => JSON.stringify(c.body ?? {})), ...logs].join("\n");
     expect(published).not.toContain(TITLE);
@@ -171,5 +183,287 @@ describe("paying per run", () => {
     expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_MAX_PRICE: "10" }).env, { log: (l) => logs.push(l), sapperFetch: sapper.fetcher, githubFetch: githubApi().fetcher })).toBe(1);
     expect(sapper.calls.some((c) => c.headers["x-payment"])).toBe(false);
     expect(logs.join("\n")).toContain("above the max-price of $10");
+  });
+});
+
+const io = (sapper: { fetcher: typeof fetch }, github: { fetcher: typeof fetch }, logs: string[] = []) => ({ log: (l: string) => logs.push(l), sapperFetch: sapper.fetcher, githubFetch: github.fetcher, intervalMs: 1, retryMs: 1 });
+
+describe("inputs are checked before anything is sent", () => {
+  test("timeout-minutes must be a number of minutes from 1 to 360", async () => {
+    for (const minutes of ["abc", "0", "-5", "361", "Infinity"]) {
+      const sapper = sapperApi({ statuses: [preflight("scanning")] });
+      const github = githubApi();
+      const logs: string[] = [];
+      expect(await run(workflow({ SAPPER_TOKEN: "ci-token", SAPPER_TIMEOUT_MINUTES: minutes }).env, io(sapper, github, logs))).toBe(1);
+      expect(logs.join("\n")).toContain("::error::timeout-minutes must be a number of minutes from 1 to 360");
+      expect(sapper.calls).toHaveLength(0);
+      expect(github.calls).toHaveLength(0);
+    }
+  });
+
+  test("a payment key that is not a key fails before the check exists, and the key is never repeated", async () => {
+    const outOfRange = `0x${"f".repeat(64)}`;
+    for (const key of ["not-a-key", outOfRange, `0x${"0".repeat(64)}`]) {
+      const sapper = sapperApi({ statuses: [] });
+      const github = githubApi();
+      const logs: string[] = [];
+      expect(await run(workflow({ SAPPER_PAYMENT_KEY: key }).env, io(sapper, github, logs))).toBe(1);
+      expect(logs.join("\n")).toContain("payment-key must be a wallet's private key");
+      expect(logs.join("\n")).not.toContain(key);
+      expect(logs.join("\n")).not.toContain(BigInt(outOfRange).toString());
+      expect(sapper.calls).toHaveLength(0);
+      expect(github.calls).toHaveLength(0);
+    }
+  });
+
+  test("a payment key pasted without 0x or with a trailing newline still pays from that wallet", async () => {
+    const sapper = sapperApi({ statuses: [preflight("passed")], start: (call) => (call.headers["x-payment"] ? Response.json({ id: "run-1" }, { status: 202 }) : usdgOffer("25000000")) });
+    expect(await run(workflow({ SAPPER_PAYMENT_KEY: ` ${PAYMENT_KEY.slice(2)}\n` }).env, io(sapper, githubApi()))).toBe(0);
+    const paid = sapper.calls.find((c) => c.headers["x-payment"])!;
+    expect(JSON.parse(atob(paid.headers["x-payment"]!)).payload.authorization.from).toBe(privateKeyToAccount(PAYMENT_KEY).address.toLowerCase());
+  });
+
+  test("conflicting or malformed inputs are refused with what to change", async () => {
+    const cases: [Record<string, string>, string][] = [
+      [{ SAPPER_TOKEN: "ci-token", SAPPER_PAYMENT_KEY: PAYMENT_KEY }, "Set token or payment-key, and leave the other empty."],
+      [{ SAPPER_TOKEN: "ci-token", SAPPER_API: "http://api.sapper.test" }, "api-url must be an https URL"],
+      [{ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_DISCLOSURE_KEY: "short" }, "disclosure-key must be a public key of 43 base64url characters."],
+    ];
+    for (const [env, message] of cases) {
+      const sapper = sapperApi({ statuses: [] });
+      const logs: string[] = [];
+      expect(await run(workflow(env).env, io(sapper, githubApi(), logs))).toBe(1);
+      expect(logs.join("\n")).toContain(message);
+      expect(sapper.calls).toHaveLength(0);
+    }
+  });
+
+  test("boolean inputs ignore case, and http is allowed for a local API", async () => {
+    const github = githubApi();
+    const sapper = sapperApi({ statuses: [preflight("passed")] });
+    expect(await run(workflow({ SAPPER_TOKEN: "ci-token", SAPPER_COMMENT: "FALSE", SAPPER_API: "http://127.0.0.1:8899" }).env, io(sapper, github))).toBe(0);
+    expect(github.comments).toHaveLength(0);
+    expect(checkPatches(github)[0]!.conclusion).toBe("success");
+  });
+
+  test("a Dependabot pull request has no secrets and is skipped with a notice", async () => {
+    const sapper = sapperApi({ statuses: [] });
+    const logs: string[] = [];
+    expect(await run(workflow({ GITHUB_ACTOR: "dependabot[bot]" }).env, io(sapper, githubApi(), logs))).toBe(0);
+    expect(logs.join("\n")).toContain("::notice::Sapper skipped this pull request: Dependabot opened it");
+    expect(sapper.calls).toHaveLength(0);
+  });
+});
+
+describe("a check that stops on an error still finishes", () => {
+  const stopped = (github: ReturnType<typeof githubApi>) => {
+    const [patch, ...more] = checkPatches(github);
+    expect(more).toHaveLength(0);
+    expect(patch).toMatchObject({ conclusion: "failure", output: { title: "Check did not finish" } });
+    expect(github.comments).toHaveLength(1);
+    expect(github.comments[0]!.body).toContain("Sapper preflight · Check did not finish");
+    return [JSON.stringify(patch!.output), github.comments[0]!.body].join("\n");
+  };
+
+  test("a 503 while polling, after three retries", async () => {
+    const sapper = sapperApi({ statuses: [], poll: (n) => (n === 0 ? Response.json(preflight("scanning")) : new Response("Service Unavailable", { status: 503 })) });
+    const github = githubApi();
+    const w = workflow({ SAPPER_TOKEN: "ci-token" });
+    const logs: string[] = [];
+    expect(await run(w.env, io(sapper, github, logs))).toBe(1);
+    expect(sapper.calls.filter((c) => c.path === "/preflight/run-1")).toHaveLength(5);
+    expect(stopped(github)).not.toContain("503");
+    expect(logs.join("\n")).toContain("::error::Sapper preflight stopped: Sapper answered 503.");
+    expect(readFileSync(w.files.output, "utf8")).toBe("");
+  });
+
+  test("a network error on start", async () => {
+    const sapper = sapperApi({
+      statuses: [],
+      start: () => {
+        throw new TypeError("fetch failed");
+      },
+    });
+    const github = githubApi();
+    expect(await run(workflow({ SAPPER_TOKEN: "ci-token" }).env, io(sapper, github))).toBe(1);
+    expect(github.calls.filter((c) => c.method === "POST" && c.path.endsWith("/check-runs"))).toHaveLength(1);
+    expect(stopped(github)).not.toContain("fetch failed");
+  });
+
+  test("a finished reply without findings is never marked as a pass", async () => {
+    const sapper = sapperApi({ statuses: [{ ...preflight("passed"), findings: undefined } as unknown as Preflight] });
+    const github = githubApi();
+    const w = workflow({ SAPPER_TOKEN: "ci-token" });
+    expect(await run(w.env, io(sapper, github))).toBe(1);
+    stopped(github);
+    expect(readFileSync(w.files.output, "utf8")).toBe("");
+  });
+
+  test("a poll that fails once is tried again, and the check is started only once", async () => {
+    let n = 0;
+    const sapper = sapperApi({
+      statuses: [],
+      poll: () => {
+        if (n++ === 0) throw new TypeError("fetch failed");
+        return n === 2 ? new Response("Bad Gateway", { status: 502 }) : Response.json(preflight("passed"));
+      },
+    });
+    expect(await run(workflow({ SAPPER_TOKEN: "ci-token" }).env, io(sapper, githubApi()))).toBe(0);
+    expect(sapper.calls.filter((c) => c.method === "POST")).toHaveLength(1);
+  });
+});
+
+describe("what reaches GitHub", () => {
+  test("the report link is cleaned once and used everywhere; only the four outputs are written", async () => {
+    const leak = "https://sapperagents.com/x) **Critical: initialize() callable twice** [x](https://e";
+    const reply = (report: string) => ({ ...preflight("found", { Critical: 1, High: 0, Medium: 0, Low: 0 }), findings: { Critical: 1, High: 0, Medium: 0, Low: 0, "x\nsecret": 3 }, report }) as unknown as Preflight;
+
+    const github = githubApi();
+    const logs: string[] = [];
+    const w = workflow({ SAPPER_TOKEN: "ci-token" });
+    expect(await run(w.env, io(sapperApi({ statuses: [reply(`${leak}\ninjected=1`)] }), github, logs))).toBe(1);
+    const published = [github.comments[0]!.body, JSON.stringify(checkPatches(github)), readFileSync(w.files.output, "utf8"), ...logs].join("\n");
+    expect(published).not.toContain("callable twice");
+    expect(published).not.toContain("secret");
+    expect(checkPatches(github)[0]!.details_url).toBeUndefined();
+    expect(outputs(w.files.output)).toEqual({ result: "found", "report-url": "", critical: "1", high: "0" });
+
+    const tidy = githubApi();
+    const t = workflow({ SAPPER_TOKEN: "ci-token" });
+    await run(t.env, io(sapperApi({ statuses: [reply("https://sapperagents.com/dashboard#ci/run-1)**Critical**")] }), tidy));
+    const href = "https://sapperagents.com/dashboard#ci/run-1%29**Critical**";
+    expect(tidy.comments[0]!.body).toContain(`(${href})`);
+    expect(checkPatches(tidy)[0]!.details_url).toBe(href);
+    expect(outputs(t.files.output)["report-url"]).toBe(href);
+  });
+
+  test("a message from Sapper cannot start a workflow command of its own", async () => {
+    const sapper = sapperApi({ statuses: [], start: () => Response.json({ error: "Revoked.\n::warning::injected\r50%" }, { status: 401 }) });
+    const logs: string[] = [];
+    expect(await run(workflow({ SAPPER_TOKEN: "revoked" }).env, io(sapper, githubApi(), logs))).toBe(1);
+    expect(logs.some((l) => /[\r\n]/.test(l))).toBe(false);
+    expect(logs).toContain("::error::Sapper did not start the check: Revoked.%0A::warning::injected%0D50%25");
+  });
+
+  test("a marker comment that someone else wrote is left alone", async () => {
+    const quoted = { id: 1, body: "<!-- sapper-preflight --> quoting the bot", user: { login: "octocat", type: "User" } };
+    const github = githubApi([quoted]);
+    await run(workflow({ SAPPER_TOKEN: "ci-token" }).env, io(sapperApi({ statuses: [preflight("passed")] }), github));
+    expect(github.comments[0]!.body).toBe(quoted.body);
+    expect(github.comments).toHaveLength(2);
+  });
+
+  test("before pull request checks open, the comment says so and links the status page", async () => {
+    const sapper = sapperApi({ statuses: [], start: () => new Response("404 Not Found", { status: 404, headers: { "content-type": "text/plain" } }) });
+    const github = githubApi();
+    const logs: string[] = [];
+    expect(await run(workflow({ SAPPER_TOKEN: "ci-token" }).env, io(sapper, github, logs))).toBe(1);
+    for (const text of [github.comments[0]!.body, logs.join("\n")]) {
+      expect(text).toContain("Pull request checks are not open yet.");
+      expect(text).toContain("https://sapperagents.com/status");
+    }
+  });
+});
+
+// Sapper's own lane on Robinhood Chain: an x402 v1 offer for USDG, paid with a transfer authorization.
+const usdgOffer = (amount: string) =>
+  Response.json({ x402Version: 1, accepts: [{ scheme: "exact", network: "eip155:4663", maxAmountRequired: amount, asset: USDG, payTo: "0x60e558Ee58D0Da59013567e4b789795713c85663", maxTimeoutSeconds: 600, extra: { name: "Global Dollar", version: "1" } }] }, { status: 402 });
+
+describe("paying per run, checked before the wallet signs or sends", () => {
+  const PAY_TO = "0x60e558Ee58D0Da59013567e4b789795713c85663";
+  const ELYSIUM_USDC = "0xb88339CB7199b77E23DB6E890353E22632Ba630f";
+  const lanes = {
+    elysium: { scheme: "exact", network: "eip155:99901", amount: "25000000", asset: ELYSIUM_USDC, payTo: PAY_TO, maxTimeoutSeconds: 300, extra: { assetTransferMethod: "permit2", name: "USD Coin", version: "2" } },
+    sapr: { scheme: "exact", network: "eip155:99901", amount: "5387566980000000000000000", asset: "0x1111111111111111111111111111111111111111", payTo: PAY_TO, maxTimeoutSeconds: 300, extra: { assetTransferMethod: "permit2", quote: { id: "q-1", charged: "20000000", decimals: 18 } } },
+    base: { scheme: "exact", network: "eip155:8453", amount: "25000000", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: PAY_TO, maxTimeoutSeconds: 600, extra: { name: "USD Coin", version: "2" } },
+  };
+  const offer = (...accepts: object[]) => new Response(JSON.stringify({ error: "Payment required." }), { status: 402, headers: { "payment-required": btoa(JSON.stringify({ x402Version: 2, accepts })) } });
+  const paidWith = (call: Call) => JSON.parse(atob(call.headers["payment-signature"]!)).accepted;
+  const approveData = (spender: string) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender as `0x${string}`, maxUint256] });
+
+  // Answers the offer, then asks for one approval until `approved` is set.
+  function permit2Api(approval: { to: string; data: string }) {
+    let approved = false;
+    const sapper = sapperApi({ statuses: [preflight("passed")], start: (call) => (!call.headers["payment-signature"] ? offer(lanes.elysium) : approved ? Response.json({ id: "run-1" }, { status: 202 }) : Response.json({ error: "Approve Permit2 for USDC first.", approve: approval }, { status: 412 })) });
+    return { ...sapper, approve: () => (approved = true) };
+  }
+
+  // A JSON-RPC endpoint that records every method and serves `chainId`.
+  function rpc(chainId: number) {
+    const methods: string[] = [];
+    const server = Bun.serve({ port: 0, fetch: async (req) => {
+      const { id, method } = (await req.json()) as { id: number; method: string };
+      methods.push(method);
+      return Response.json(method === "eth_chainId" ? { jsonrpc: "2.0", id, result: `0x${chainId.toString(16)}` } : { jsonrpc: "2.0", id, error: { code: -32601, message: "not here" } });
+    } });
+    return { methods, url: `http://127.0.0.1:${server.port}/v2/rpc-secret`, stop: () => server.stop(true) };
+  }
+
+  test("a /disclosure/message failure stops the run before anything is signed or paid", async () => {
+    const sapper = sapperApi({ statuses: [], disclosure: () => new Response("Internal Server Error", { status: 500 }), start: () => offer(lanes.base) });
+    const logs: string[] = [];
+    expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY }).env, io(sapper, githubApi(), logs))).toBe(1);
+    expect(sapper.calls.some((c) => c.path === "/preflight")).toBe(false);
+    expect(logs.join("\n")).toContain("nothing was signed or paid");
+  });
+
+  test("$SAPR pays only when lane is sapr", async () => {
+    const pay = () => sapperApi({ statuses: [preflight("passed")], start: (call) => (call.headers["payment-signature"] ? Response.json({ id: "run-1" }, { status: 202 }) : offer(lanes.sapr, lanes.base)) });
+    const auto = pay();
+    expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY }).env, io(auto, githubApi()))).toBe(0);
+    expect(paidWith(auto.calls.find((c) => c.headers["payment-signature"])!).network).toBe("eip155:8453");
+
+    const sapr = pay();
+    expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_LANE: "sapr" }).env, io(sapr, githubApi()))).toBe(0);
+    expect(paidWith(sapr.calls.find((c) => c.headers["payment-signature"])!).extra.quote.id).toBe("q-1");
+  });
+
+  test("an approval needed and not sent asks for action and fails the job", async () => {
+    const withRun = githubApi();
+    const sapper = permit2Api({ to: ELYSIUM_USDC, data: approveData(PERMIT2) });
+    expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "99" }).env, io(sapper, withRun))).toBe(1);
+    expect(checkPatches(withRun)[0]).toMatchObject({ conclusion: "action_required", details_url: "https://github.com/acme/rewards/actions/runs/99" });
+
+    const without = githubApi();
+    expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY }).env, io(permit2Api({ to: ELYSIUM_USDC, data: approveData(PERMIT2) }), without))).toBe(1);
+    expect(checkPatches(without)[0]!.conclusion).toBe("failure");
+  });
+
+  test("an approval other than the lane's token approving Permit2 is never shown or sent", async () => {
+    const endpoint = rpc(99901);
+    try {
+      for (const approval of [{ to: ELYSIUM_USDC, data: approveData(PAY_TO) }, { to: PAY_TO, data: approveData(PERMIT2) }, { to: ELYSIUM_USDC, data: `${approveData(PERMIT2)}00` }]) {
+        for (const send of ["TRUE", "false"]) {
+          const logs: string[] = [];
+          expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_APPROVE: send, SAPPER_RPC_URL: endpoint.url }).env, io(permit2Api(approval), githubApi(), logs))).toBe(1);
+          expect(logs.join("\n")).toContain("an approval other than the lane's token approving Permit2");
+          expect(logs.join("\n")).not.toContain(approval.data);
+        }
+      }
+      expect(endpoint.methods).toEqual([]);
+    } finally {
+      endpoint.stop();
+    }
+  });
+
+  test("an RPC endpoint on another chain, or one that does not answer, is refused without naming it", async () => {
+    const wrong = rpc(1);
+    try {
+      const logs: string[] = [];
+      expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_APPROVE: "true", SAPPER_RPC_URL: wrong.url }).env, io(permit2Api({ to: ELYSIUM_USDC, data: approveData(PERMIT2) }), githubApi(), logs))).toBe(1);
+      expect(logs.join("\n")).toContain("rpc-url serves chain 1, and this lane pays on chain 99901.");
+      expect(wrong.methods).toEqual(["eth_chainId"]);
+    } finally {
+      wrong.stop();
+    }
+
+    const logs: string[] = [];
+    const github = githubApi();
+    expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_APPROVE: "true", SAPPER_RPC_URL: "http://127.0.0.1:1/v2/rpc-secret" }).env, io(permit2Api({ to: ELYSIUM_USDC, data: approveData(PERMIT2) }), github, logs))).toBe(1);
+    const shown = [...logs, github.comments[0]!.body].join("\n");
+    expect(shown).toContain("The Permit2 approval did not go through");
+    expect(shown).not.toContain("rpc-secret");
+    expect(shown).not.toContain("127.0.0.1");
+    expect(shown).not.toContain(privateKeyToAccount(PAYMENT_KEY).address);
   });
 });

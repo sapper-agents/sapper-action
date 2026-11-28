@@ -25,6 +25,19 @@ export type Verdict = { conclusion: "success" | "failure" | "neutral"; failed: b
 
 export const FINISHED: Preflight["status"][] = ["passed", "found", "incomplete", "advisory"];
 
+// The report link, cleaned once for every place it appears: an https URL (http only on this machine), with no
+// whitespace or control characters, at most 2,048 characters. Parentheses are encoded so it cannot close the
+// Markdown link it sits in.
+export function safeUrl(value: unknown) {
+  const text = typeof value === "string" ? value : "";
+  if (text.length > 2048 || /[\s\p{Cc}]/u.test(text)) return "";
+  const url = URL.parse(text);
+  const local = url?.hostname === "localhost" || url?.hostname === "127.0.0.1";
+  if (!url || !(url.protocol === "https:" || (url.protocol === "http:" && local))) return "";
+  const href = url.href.replace(/\(/g, "%28").replace(/\)/g, "%29");
+  return href.length <= 2048 ? href : "";
+}
+
 // Copies the fields a pull request may show, so a richer response can never leak through.
 export function publicOnly(p: Preflight): Preflight {
   const n = (s: Severity) => Math.max(0, Math.floor(Number(p.findings?.[s] ?? 0)) || 0);
@@ -37,7 +50,7 @@ export function publicOnly(p: Preflight): Preflight {
     contracts: (p.contracts ?? []).map(String).filter((c) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(c)),
     rules: Number(p.rules) || 0,
     findings: { Critical: n("Critical"), High: n("High"), Medium: n("Medium"), Low: n("Low") },
-    report: /^https:\/\/|^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(String(p.report)) ? String(p.report) : "",
+    report: safeUrl(p.report),
   };
 }
 
@@ -76,7 +89,7 @@ function body(p: Preflight, failOn: FailOn) {
       const table = ["| Critical | High | Medium | Low |", "| :-: | :-: | :-: | :-: |", `| ${SEVERITIES.map((s) => p.findings[s]).join(" | ")} |`].join("\n");
       const gate = blocking(p, failOn) > 0 ? `This check fails on ${failOn === "critical" ? "Critical" : `${failOn[0]!.toUpperCase()}${failOn.slice(1)} or higher`}.` : "";
       return [
-        `Sapper deployed ${code(p.contracts)} on ${where(p)} and attacked ${them} ${rulesText(p.rules)}. An independent replay confirmed what it found.`,
+        `Sapper deployed ${code(p.contracts)} on ${where(p)} and attacked ${them} ${rulesText(p.rules)}. A staked Checker replayed each finding from scratch on a fresh fork.`,
         table,
         [`The report is sealed to your disclosure key.`, link ? `${link} to read it.` : "", gate].filter(Boolean).join(" "),
       ];
@@ -113,9 +126,9 @@ export function summary(raw: Preflight, opts: { failOn: FailOn; sha?: string }) 
   return [`## Sapper preflight · ${v.title}`, ...body(p, opts.failOn), footer(opts.sha, "summary")].join("\n\n") + "\n";
 }
 
-// For requests Sapper refused (a bad config, a revoked token). The message comes from Sapper's API and
-// describes the request, never a finding.
-export function refusal(message: string, sha?: string) {
+// For requests Sapper refused (a bad config, a revoked token), and for checks that stopped on an error. The
+// message comes from Sapper's API or from this action and describes the request, never a finding.
+export function refusal(message: string, sha?: string, title = "Not started") {
   const clean = message.replace(/[<>]/g, "").slice(0, 500);
-  return [MARKER, "**Sapper preflight · Not started**", clean, ...(sha ? [`<sub>${commit(sha)}</sub>`] : [])].join("\n\n") + "\n";
+  return [MARKER, `**Sapper preflight · ${title}**`, clean, ...(sha ? [`<sub>${commit(sha)}</sub>`] : [])].join("\n\n") + "\n";
 }
