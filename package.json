@@ -1,6 +1,6 @@
 {
   "name": "sapper-action",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Sapper's pull request check: attack the contracts in every pull request on a private fork before they ship.",
   "license": "MIT",

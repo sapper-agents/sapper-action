@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: sapper-agents/sapper-action@v0.1.0
+      - uses: sapper-agents/sapper-action@v0.2.0
         with:
           token: ${{ secrets.SAPPER_CI_TOKEN }}
 ```
@@ -114,7 +114,7 @@ When Sapper answers that too many checks are running or this month's compute bud
 ## Paying per run
 
 ```yaml
-      - uses: sapper-agents/sapper-action@v0.1.0
+      - uses: sapper-agents/sapper-action@v0.2.0
         with:
           payment-key: ${{ secrets.SAPPER_PAYMENT_KEY }}
           max-price: "25"
@@ -136,7 +136,7 @@ Each run pays Sapper's one-off price over [x402](https://www.x402.org), signed b
 Once $SAPR launches on Elysium, holding it accrues scan time, and a pull request check can spend it. With a CI token, `pay-with: scan-time` spends the workspace's scan time. With a payment key, the wallet signs a one-time message for the run and its own scan time pays; no transfer is made.
 
 ```yaml
-      - uses: sapper-agents/sapper-action@v0.1.0
+      - uses: sapper-agents/sapper-action@v0.2.0
         with:
           payment-key: ${{ secrets.SAPPER_PAYMENT_KEY }}
           pay-with: scan-time
