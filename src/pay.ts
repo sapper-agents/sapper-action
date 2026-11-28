@@ -1,6 +1,6 @@
 import { encodeFunctionData, erc20Abi, getAddress, toHex, type Address, type Hex, type LocalAccount } from "viem";
 
-// Paying for one run from the door's x402 offer with a local EVM key, as the MCP helper (sapper-sdk, mcp/lib/pay.mjs)
+// Paying for one run from Sapper's x402 offer with a local EVM key, as the MCP helper (sapper-sdk, mcp/lib/pay.mjs)
 // pays for a one-off scan: an EIP-3009 authorization on Base or on the home chain's own lane, or a Permit2 witness
 // transfer to the x402 proxy for USDC and $SAPR on Elysium. Solana lanes need a Solana wallet and are skipped.
 // The agent client (sapper-sdk, agents/typescript/client/src/pay.ts) carries this file unchanged.
@@ -64,7 +64,7 @@ export function kindOf(lane: Lane): LaneKind | null {
 
 export const chainIdOf = (lane: Lane) => Number(lane.network.split(":")[1]);
 
-// The offer as PAYMENT-REQUIRED carries it, or the v1 body's list when the door sends no v2 offer (a Robinhood Chain
+// The offer as PAYMENT-REQUIRED carries it, or the v1 body's list when Sapper sends no v2 offer (a Robinhood Chain
 // home with only its own lane).
 export function readOffer(header: string | null, body: Record<string, unknown>): Offer {
   if (header) return JSON.parse(fromBase64(header)) as Offer;
@@ -154,8 +154,8 @@ export function checkApproval(lane: Lane, tx: { chainId: number; to: string; dat
 
 const encode = (v: unknown) => toBase64(JSON.stringify(v));
 
-// The door reads a v2 payment from PAYMENT-SIGNATURE. Its own lane on the home chain is the x402 v1 form it has
-// always taken.
+// Sapper reads a v2 payment from PAYMENT-SIGNATURE, and one on its home chain's own lane in the x402 v1 form from
+// X-PAYMENT.
 export function paymentHeaders(p: Payment): Record<string, string> {
   if (kindOf(p.accepted) === "home") return { "x-payment": encode({ x402Version: 1, scheme: "exact", network: p.accepted.network, payload: p.payload }) };
   return { "payment-signature": encode(p) };
