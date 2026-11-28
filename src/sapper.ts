@@ -171,10 +171,10 @@ export class Sapper {
 
   async start(request: object & { context?: { repository?: string; sha?: string } }, auth: Auth): Promise<Started> {
     if ("token" in auth) {
-      const inScans = auth.payWith === "scan-time";
-      const { res, body, json } = await this.send("/preflight", { method: "POST", headers: { authorization: `Bearer ${auth.token}`, ...(inScans ? { "sapper-payment": "scan-time" } : {}) }, body: JSON.stringify(request) });
+      const scanTime = auth.payWith === "scan-time";
+      const { res, body, json } = await this.send("/preflight", { method: "POST", headers: { authorization: `Bearer ${auth.token}`, ...(scanTime ? { "sapper-payment": "scan-time" } : {}) }, body: JSON.stringify(request) });
       if (res.status !== 202) throw await this.notStarted({ res, body, json }, true);
-      return { ...this.started(body), ...(inScans ? { paid: "with your workspace's scan time" } : {}) };
+      return { ...this.started(body), ...(scanTime ? { paid: "with your workspace's scan time" } : {}) };
     }
     const account = privateKeyToAccount(auth.paymentKey);
     const disclosureKey = auth.disclosureKey ?? (await this.payerKey(auth.paymentKey));
@@ -203,7 +203,7 @@ export class Sapper {
         await this.sendApproval(auth.paymentKey, approve, auth.approve.rpc);
         paid = await this.send("/preflight", { method: "POST", headers: paymentHeaders(payment), body: payload });
       }
-      // A $SAPR quote can expire between the offer and the payment; the door answers with a fresh offer.
+      // A $SAPR quote can expire between the offer and the payment; Sapper then answers with a fresh offer.
       if (paid.res.status === 402 && paid.res.headers.get("payment-required") && attempt === 0) {
         quote = paid;
         continue;

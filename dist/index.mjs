@@ -21098,11 +21098,11 @@ class Sapper {
   }
   async start(request2, auth) {
     if ("token" in auth) {
-      const inScans = auth.payWith === "scan-time";
-      const { res, body: body2, json } = await this.send("/preflight", { method: "POST", headers: { authorization: `Bearer ${auth.token}`, ...inScans ? { "sapper-payment": "scan-time" } : {} }, body: JSON.stringify(request2) });
+      const scanTime = auth.payWith === "scan-time";
+      const { res, body: body2, json } = await this.send("/preflight", { method: "POST", headers: { authorization: `Bearer ${auth.token}`, ...scanTime ? { "sapper-payment": "scan-time" } : {} }, body: JSON.stringify(request2) });
       if (res.status !== 202)
         throw await this.notStarted({ res, body: body2, json }, true);
-      return { ...this.started(body2), ...inScans ? { paid: "with your workspace's scan time" } : {} };
+      return { ...this.started(body2), ...scanTime ? { paid: "with your workspace's scan time" } : {} };
     }
     const account = privateKeyToAccount(auth.paymentKey);
     const disclosureKey = auth.disclosureKey ?? await this.payerKey(auth.paymentKey);
