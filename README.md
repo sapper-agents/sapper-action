@@ -2,8 +2,6 @@
 
 Sapper attacks the contracts in every pull request before they ship.
 
-**Availability.** Pull request checks open with Sapper's Elysium release, which brings Sapper to Elysium (chain 99901). Today Sapper runs on Robinhood Chain (chain 4663). Until checks open, a run posts a short note saying so, its check is neutral and the job passes. Leave the check out of your required status checks for now. [sapperagents.com/status](https://sapperagents.com/status) shows what is running.
-
 The action builds your Foundry project and sends the compiled contracts to Sapper. Sapper deploys them from a fresh account on a private fork of its home chain (or another chain it watches, with `chain-id`), and its Breaker tries to break the rules you declare or move value to an outside account. A staked Checker replays anything it finds from scratch before your pull request hears about it.
 
 The pull request gets one comment, edited in place on every run, and a check run. Both show the outcome and how many confirmed findings there are at each severity. Finding details never appear on GitHub: the report is sealed to your disclosure key and opens in the [Sapper console](https://sapperagents.com/dashboard).
@@ -33,6 +31,8 @@ jobs:
 ```
 
 A CI token runs on the monthly compute budget that comes with a contract Sapper watches for you. Without one, pay per run instead (see [Paying per run](#paying-per-run)).
+
+To block merging on a confirmed finding at `fail-on` or above, add the workflow's job (`preflight` above) to the branch's required status checks. Require the job rather than the **Sapper preflight** check run: a pull request the action skips, such as one from a fork, gets a passing job and no check run (see [What runs where](#what-runs-where)).
 
 ## sapper.json
 
@@ -122,6 +122,8 @@ With a CI token, `disclosure-key`, `max-price`, `lane`, `rpc-url` and `approve-p
 Both end with a neutral check run and a passing job, so read `result` if a later step should treat them as a failure.
 
 When Sapper answers that too many checks are running or this month's compute budget is used up, the job fails at once and does not retry. Run it again later, or pay per run.
+
+If the API at `api-url` answers that pull request checks are not open, nothing runs: the run posts a short note saying so, its check is neutral and the job passes.
 
 ## Paying per run
 
