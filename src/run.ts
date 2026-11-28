@@ -187,8 +187,8 @@ export async function run(env: Env, io: Io): Promise<number> {
       // Nothing ran and nothing is wrong with the pull request, so the check is neutral and the job passes.
       if (err instanceof NotOpen) {
         say("notice", why);
-        await publish.finishCheck(check, "neutral", "Not open yet", why);
-        if (commenting) await publish.upsertComment(refusal(why, gh.sha, "Not open yet"));
+        await publish.finishCheck(check, "neutral", "Skipped", why);
+        if (commenting) await publish.upsertComment(refusal(why, gh.sha, "Skipped"));
         return 0;
       }
       if (err instanceof NeedsApproval) {

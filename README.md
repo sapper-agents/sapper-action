@@ -123,7 +123,7 @@ Both end with a neutral check run and a passing job, so read `result` if a later
 
 When Sapper answers that too many checks are running or this month's compute budget is used up, the job fails at once and does not retry. Run it again later, or pay per run.
 
-If the API at `api-url` answers that pull request checks are not open, nothing runs: the run posts a short note saying so, its check is neutral and the job passes.
+If the API at `api-url` does not offer pull request checks, nothing runs: the run posts a short note saying so, its check is neutral and the job passes.
 
 ## Paying per run
 

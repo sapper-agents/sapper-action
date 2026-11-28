@@ -12,10 +12,11 @@ export class Refused extends Error {
   }
 }
 
-// Pull request checks have not opened on this API yet. Nothing ran, and nothing about the request is wrong.
+// The API does not offer pull request checks. Nothing ran, and nothing about the request is wrong. `origin` is the
+// API's scheme, host and port, never its path or credentials.
 export class NotOpen extends Refused {
-  constructor() {
-    super(NOT_OPEN, 404);
+  constructor(readonly origin: string) {
+    super(`Sapper's API at ${origin} does not offer pull request checks, so nothing ran; ${STATUS_PAGE} shows what runs today.`, 404);
   }
 }
 
@@ -44,7 +45,6 @@ const RPC: Record<number, string> = { 99901: "https://rpc.elysium.kinetiq.xyz" }
 const KNOWN: Record<number, string> = { 8453: "Base", 99901: "Elysium", 4663: "Robinhood Chain" };
 
 const TIMEOUT_MS = 30_000;
-const NOT_OPEN = "Pull request checks are not open yet, so nothing ran. They open with Sapper's Elysium release; https://sapperagents.com/status shows what runs today.";
 const STATUS_PAGE = "https://sapperagents.com/status";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -119,11 +119,11 @@ export class Sapper {
     return new Refused(text || `Sapper refused the request (HTTP ${s}).`, s);
   }
 
-  // A 404 with no message of its own means the API has no pull request checks yet, but only when the same base
+  // A 404 with no message of its own means the API does not offer pull request checks, but only when the same base
   // answers /status the way Sapper's API does. Otherwise api-url points somewhere else.
   private async notStarted(reply: Reply, token = false): Promise<Refused> {
     if (reply.res.status !== 404 || said(reply.body)) return this.refused(reply, token);
-    if (await this.answersLikeSapper()) return new NotOpen();
+    if (await this.answersLikeSapper()) return new NotOpen(URL.parse(this.api)?.origin || this.api);
     return new Refused(`${this.api} does not answer like Sapper's API: it has no /preflight, and its /status is not Sapper's. Check api-url.`, 404);
   }
 

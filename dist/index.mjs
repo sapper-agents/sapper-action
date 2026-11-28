@@ -20977,8 +20977,10 @@ class Refused extends Error {
 }
 
 class NotOpen extends Refused {
-  constructor() {
-    super(NOT_OPEN, 404);
+  origin;
+  constructor(origin) {
+    super(`Sapper's API at ${origin} does not offer pull request checks, so nothing ran; ${STATUS_PAGE} shows what runs today.`, 404);
+    this.origin = origin;
   }
 }
 
@@ -20995,7 +20997,6 @@ class NeedsApproval extends Refused {
 var RPC = { 99901: "https://rpc.elysium.kinetiq.xyz" };
 var KNOWN = { 8453: "Base", 99901: "Elysium", 4663: "Robinhood Chain" };
 var TIMEOUT_MS = 30000;
-var NOT_OPEN = "Pull request checks are not open yet, so nothing ran. They open with Sapper's Elysium release; https://sapperagents.com/status shows what runs today.";
 var STATUS_PAGE = "https://sapperagents.com/status";
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function permit2Approval(lane, tx) {
@@ -21067,7 +21068,7 @@ class Sapper {
     if (reply.res.status !== 404 || said(reply.body))
       return this.refused(reply, token);
     if (await this.answersLikeSapper())
-      return new NotOpen;
+      return new NotOpen(URL.parse(this.api)?.origin || this.api);
     return new Refused(`${this.api} does not answer like Sapper's API: it has no /preflight, and its /status is not Sapper's. Check api-url.`, 404);
   }
   async answersLikeSapper() {
@@ -21385,9 +21386,9 @@ async function run(env, io) {
       const why = scrub(err.message);
       if (err instanceof NotOpen) {
         say("notice", why);
-        await publish.finishCheck(check, "neutral", "Not open yet", why);
+        await publish.finishCheck(check, "neutral", "Skipped", why);
         if (commenting)
-          await publish.upsertComment(refusal(why, gh.sha, "Not open yet"));
+          await publish.upsertComment(refusal(why, gh.sha, "Skipped"));
         return 0;
       }
       if (err instanceof NeedsApproval) {

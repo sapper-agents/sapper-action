@@ -580,16 +580,16 @@ describe("a check that runs out of time", () => {
 describe("a 404 on start", () => {
   const plain404 = () => new Response("404 Not Found", { status: 404, headers: { "content-type": "text/plain" } });
 
-  test("from Sapper's API means checks are not open yet: neutral, a notice and a short comment, and the job passes", async () => {
+  test("from Sapper's API means it does not offer checks: neutral, a notice and a short comment, and the job passes", async () => {
     const sapper = sapperApi({ statuses: [], start: plain404 });
     const github = githubApi();
     const logs: string[] = [];
     const w = workflow({ SAPPER_TOKEN: "ci-token" });
     expect(await run(w.env, io(sapper, github, logs))).toBe(0);
-    const notOpen = "Pull request checks are not open yet, so nothing ran. They open with Sapper's Elysium release; https://sapperagents.com/status shows what runs today.";
+    const notOpen = "Sapper's API at https://api.sapper.test does not offer pull request checks, so nothing ran; https://sapperagents.com/status shows what runs today.";
     expect(logs).toEqual([`::notice::${notOpen}`]);
-    expect(checkPatches(github)).toMatchObject([{ conclusion: "neutral", output: { title: "Not open yet", summary: notOpen } }]);
-    expect(github.comments.map((c) => c.body)).toEqual([`<!-- sapper-preflight -->\n\n**Sapper preflight · Not open yet**\n\n${notOpen}\n\n<sub>Commit \`a1b2c3d\`</sub>\n`]);
+    expect(checkPatches(github)).toMatchObject([{ conclusion: "neutral", output: { title: "Skipped", summary: notOpen } }]);
+    expect(github.comments.map((c) => c.body)).toEqual([`<!-- sapper-preflight -->\n\n**Sapper preflight · Skipped**\n\n${notOpen}\n\n<sub>Commit \`a1b2c3d\`</sub>\n`]);
     expect(readFileSync(w.files.output, "utf8")).toBe("");
     expect(sapper.calls.filter((c) => c.path === "/status")).toHaveLength(1);
   });
