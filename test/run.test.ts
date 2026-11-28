@@ -194,13 +194,13 @@ describe("paying per run", () => {
 const io = (sapper: { fetcher: typeof fetch }, github: { fetcher: typeof fetch }, logs: string[] = []) => ({ log: (l: string) => logs.push(l), sapperFetch: sapper.fetcher, githubFetch: github.fetcher, intervalMs: 1, retryMs: 1 });
 
 describe("inputs are checked before anything is sent", () => {
-  test("timeout-minutes must be a number of minutes from 1 to 360", async () => {
-    for (const minutes of ["abc", "0", "-5", "361", "Infinity"]) {
+  test("timeout-minutes must be a whole number of minutes from 1 to 360", async () => {
+    for (const minutes of ["abc", "0", "-5", "361", "Infinity", "1.5", "1e1", "0x10"]) {
       const sapper = sapperApi({ statuses: [preflight("scanning")] });
       const github = githubApi();
       const logs: string[] = [];
       expect(await run(workflow({ SAPPER_TOKEN: "ci-token", SAPPER_TIMEOUT_MINUTES: minutes }).env, io(sapper, github, logs))).toBe(1);
-      expect(logs.join("\n")).toContain("::error::timeout-minutes must be a number of minutes from 1 to 360");
+      expect(logs).toEqual([`::error::timeout-minutes must be a whole number of minutes from 1 to 360, got ${minutes}.`]);
       expect(sapper.calls).toHaveLength(0);
       expect(github.calls).toHaveLength(0);
     }
@@ -232,7 +232,7 @@ describe("inputs are checked before anything is sent", () => {
     const cases: [Record<string, string>, string][] = [
       [{ SAPPER_TOKEN: "ci-token", SAPPER_PAYMENT_KEY: PAYMENT_KEY }, "Set token or payment-key, and leave the other empty."],
       [{ SAPPER_TOKEN: "ci-token", SAPPER_API: "http://api.sapper.test" }, "api-url must be an https URL"],
-      [{ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_DISCLOSURE_KEY: "short" }, "disclosure-key must be a public key of 43 base64url characters."],
+      [{ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_DISCLOSURE_KEY: "short" }, "disclosure-key must be a public key of 43 base64url characters, without padding."],
     ];
     for (const [env, message] of cases) {
       const sapper = sapperApi({ statuses: [] });
@@ -604,6 +604,59 @@ describe("a refusal says what to do next", () => {
     const key = await started(() => Response.json({ error: `key ${PAYMENT_KEY.toUpperCase().replace("0X", "0x")} and ${PAYMENT_KEY.slice(2)}` }, { status: 400 }), { SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_DISCLOSURE_KEY: "x".repeat(43) });
     expect(key.text).not.toContain(PAYMENT_KEY.slice(2));
     expect(key.text.toLowerCase()).not.toContain(PAYMENT_KEY.slice(2));
+  });
+});
+
+describe("inputs are read the same way everywhere", () => {
+  const refused = async (env: Record<string, string>) => {
+    const sapper = sapperApi({ statuses: [] });
+    const logs: string[] = [];
+    expect(await run(workflow(env).env, io(sapper, githubApi(), logs))).toBe(1);
+    expect(sapper.calls).toHaveLength(0);
+    return logs;
+  };
+  const accepted = async (env: Record<string, string>) => {
+    const logs: string[] = [];
+    const github = githubApi();
+    expect(await run(workflow(env).env, io(sapperApi({ statuses: [preflight("passed")] }), github, logs))).toBe(0);
+    return { logs, github };
+  };
+
+  test("booleans are true or false, in any case, and anything else names the input", async () => {
+    for (const [name, input] of [["SAPPER_COMMENT", "comment"], ["SAPPER_APPROVE", "approve-permit2"], ["SAPPER_SKIP_BUILD", "skip-build"]]) {
+      expect(await refused({ SAPPER_TOKEN: "ci-token", [name!]: "yes" })).toEqual([`::error::${input} must be true or false, got yes.`]);
+    }
+    expect((await accepted({ SAPPER_TOKEN: "ci-token", SAPPER_COMMENT: " False ", SAPPER_SKIP_BUILD: "TRUE" })).github.comments).toHaveLength(0);
+  });
+
+  test("timeout-minutes and fail-on are trimmed, and fail-on echoes a bad value", async () => {
+    await accepted({ SAPPER_TOKEN: "ci-token", SAPPER_TIMEOUT_MINUTES: " 30 ", SAPPER_FAIL_ON: " High " });
+    expect(await refused({ SAPPER_TOKEN: "ci-token", SAPPER_FAIL_ON: "severe" })).toEqual(["::error::fail-on must be one of critical, high, medium, low, never, got severe."]);
+  });
+
+  test("max-price is above 0 and at most 1,000 US dollars", async () => {
+    for (const price of ["0", "0.000000", "1000.01", "5000"]) {
+      expect(await refused({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_MAX_PRICE: price })).toEqual([`::error::max-price must be an amount in US dollars above 0 and at most 1,000, such as 25, got ${price}.`]);
+    }
+  });
+
+  test("a token of only whitespace is no token", async () => {
+    expect((await refused({ SAPPER_TOKEN: "  \n" })).join("\n")).toContain("Set token");
+    const sapper = sapperApi({ statuses: [preflight("passed")], start: (call) => (call.headers["x-payment"] ? Response.json({ id: "run-1" }, { status: 202 }) : usdgOffer("25000000")) });
+    expect(await run(workflow({ SAPPER_TOKEN: " ", SAPPER_PAYMENT_KEY: PAYMENT_KEY }).env, io(sapper, githubApi()))).toBe(0);
+  });
+
+  test("payment-only inputs beside a token are named in a warning", async () => {
+    const { logs } = await accepted({ SAPPER_TOKEN: "ci-token", SAPPER_DISCLOSURE_KEY: "x".repeat(43), SAPPER_MAX_PRICE: "25", SAPPER_LANE: "base", SAPPER_RPC_URL: "https://rpc.test", SAPPER_APPROVE: "true" });
+    expect(logs[0]).toBe("::warning::disclosure-key, max-price, lane, rpc-url and approve-permit2 apply only when paying per run with payment-key, so this run ignores them.");
+    expect((await accepted({ SAPPER_TOKEN: "ci-token", SAPPER_MAX_PRICE: "25" })).logs[0]).toBe("::warning::max-price applies only when paying per run with payment-key, so this run ignores it.");
+    expect((await accepted({ SAPPER_TOKEN: "ci-token", SAPPER_PAY_WITH: "scan-time", SAPPER_APPROVE: "false" })).logs.join("\n")).not.toContain("::warning::");
+  });
+
+  test("an empty github-token warns that nothing is written to the pull request", async () => {
+    const { logs, github } = await accepted({ SAPPER_TOKEN: "ci-token", GITHUB_TOKEN: "" });
+    expect(logs[0]).toBe("::warning::github-token is empty, so this run writes no check run and no pull request comment. The job's result and outputs still carry the outcome.");
+    expect(github.calls).toHaveLength(0);
   });
 });
 

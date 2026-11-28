@@ -19,19 +19,19 @@ inputs:
     description: The x402 lane a payment key pays on, one of base, elysium, sapr or home. Defaults to the first lane Sapper offers that the key can pay; $SAPR pays only when this is sapr.
     required: false
   max-price:
-    description: Most the action will pay for one run, in US dollars, when paying per run. On the sapr lane it is checked against Sapper's own quote.
-    default: "25"
+    description: Most the action will pay for one run, in US dollars, when paying per run. Above 0 and at most 1,000; empty means 25. On the sapr lane it is checked against Sapper's own quote.
+    required: false
   approve-permit2:
-    description: Send the one Permit2 approval a lane on Elysium needs from the paying wallet, then pay. Without it the run stops and prints the approval to send.
+    description: Whether to send the one Permit2 approval a lane on Elysium needs from the paying wallet, then pay. true or false; with false the run stops and prints the approval to send.
     default: "false"
   rpc-url:
     description: RPC endpoint for the Permit2 approval. Defaults to the chain's public endpoint. Pass it from a secret when the URL carries a provider key.
     required: false
   chain-id:
-    description: The chain the contracts deploy onto for the check. Defaults to Sapper's home chain.
+    description: The chain the contracts deploy onto for the check, such as 4663 (Robinhood Chain) or 99901 (Elysium). Defaults to Sapper's home chain; another chain must be one Sapper watches.
     required: false
   disclosure-key:
-    description: Public key to seal the report to when paying per run. Defaults to the key the paying wallet opens in the Sapper console.
+    description: When paying per run, the public key the report is sealed to, as 43 base64url characters without padding. It is the disclosure key an account registers in the Sapper console under Settings. Empty seals the report to the paying wallet's own key, which opens when that wallet signs in to the console.
     required: false
   config:
     description: Path to sapper.json inside working-directory.
@@ -40,25 +40,25 @@ inputs:
     description: The Foundry project to build and check.
     default: .
   fail-on:
-    description: Fail the job on a confirmed finding of this severity or higher. One of critical, high, medium, low, never.
+    description: Fail the job on a confirmed finding of this severity or higher. One of critical, high, medium, low or never, in any case.
     default: high
   comment:
-    description: Post the result as one pull request comment, updated in place on each run.
+    description: Whether to post the result as one pull request comment, edited in place on each run. true or false.
     default: "true"
   timeout-minutes:
-    description: How long to wait for the result, in minutes from 1 to 360.
+    description: How long to wait for the result, as a whole number of minutes from 1 to 360. A check still running then ends incomplete here and keeps running on Sapper's side.
     default: "30"
   foundry-version:
     description: Foundry version to build with.
     default: stable
   skip-build:
-    description: Set to true when an earlier step already ran forge build.
+    description: true when an earlier step already ran forge build, otherwise false.
     default: "false"
   api-url:
     description: Sapper API.
     default: https://api.sapperagents.com
   github-token:
-    description: Token for the check run and the comment. Needs checks and pull-requests write.
+    description: Token for the check run and the comment. Needs checks and pull-requests write. Empty writes neither.
     default: ${{ github.token }}
 
 outputs:
@@ -108,5 +108,6 @@ runs:
         SAPPER_FAIL_ON: ${{ inputs.fail-on }}
         SAPPER_COMMENT: ${{ inputs.comment }}
         SAPPER_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        SAPPER_SKIP_BUILD: ${{ inputs.skip-build }}
         SAPPER_API: ${{ inputs.api-url }}
         GITHUB_TOKEN: ${{ inputs.github-token }}

@@ -72,11 +72,16 @@ const reason = (err: unknown) =>
 
 export const dollars = (micro: bigint) => `$${(Number(micro) / 1e6).toLocaleString("en-US", { maximumFractionDigits: 6 })}`;
 
-// "25" or "2.5" US dollars to micro-dollars, for a client's spending cap.
+// The most a spending cap may be. Sapper's one-off price is $25 today; a cap far above it is more likely a typo
+// than a decision.
+export const MAX_PRICE_CAP = 1_000;
+
+// "25" or "2.5" US dollars to micro-dollars, for a client's spending cap: above 0, at most MAX_PRICE_CAP.
 export function dollarUnits(amount: string) {
   const m = /^\$?(\d+)(?:\.(\d{1,6}))?$/.exec(amount.trim());
-  if (!m) throw new RangeError(`max-price must be an amount in US dollars such as 25, got ${amount}`);
-  return BigInt(m[1]!) * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0"));
+  const units = m ? BigInt(m[1]!) * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0")) : 0n;
+  if (units <= 0n || units > BigInt(MAX_PRICE_CAP) * 1_000_000n) throw new RangeError(`max-price must be an amount in US dollars above 0 and at most ${MAX_PRICE_CAP.toLocaleString("en-US")}, such as 25, got ${amount}.`);
+  return units;
 }
 
 type Reply = { res: Response; body: Record<string, unknown>; json: boolean };

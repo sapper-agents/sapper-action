@@ -90,22 +90,26 @@ The [example project](example) holds a vault with a seeded bug, its `sapper.json
 | `payment-key` | | Private key of a wallet that pays per run instead. |
 | `pay-with` | `budget` with a token, `x402` with a key | `scan-time` pays from the scan time of the workspace (token) or the wallet (key). |
 | `lane` | first one offered, other than `sapr` | The lane a payment key pays on: `base`, `elysium`, `sapr` or `home`. $SAPR pays only when this is `sapr`. |
-| `max-price` | `25` | Most the action pays for one run, in US dollars. |
+| `max-price` | `25` | Most the action pays for one run, in US dollars: above 0 and at most 1,000. |
 | `approve-permit2` | `false` | Send the one Permit2 approval a lane on Elysium needs, then pay. |
 | `rpc-url` | the chain's public RPC | Endpoint for that approval. Pass it from a secret: a provider's URL usually carries your key. |
-| `chain-id` | Sapper's home chain | The chain the contracts deploy onto. Another chain must be one Sapper watches. |
-| `disclosure-key` | | Public key to seal a paid run's report to. Defaults to the key the paying wallet opens in the console. |
+| `chain-id` | Sapper's home chain | The chain the contracts deploy onto: `4663` for Robinhood Chain, `99901` for Elysium. Another chain must be one Sapper watches. |
+| `disclosure-key` | the paying wallet's key | The public key a paid run's report is sealed to: 43 base64url characters, without padding. It is an account's disclosure key, registered in the console under Settings. Left empty, the report opens for the paying wallet when it signs in to the console. |
 | `config` | `sapper.json` | Path to the config inside `working-directory`. |
 | `working-directory` | `.` | The Foundry project. |
-| `fail-on` | `high` | Fail the job on a confirmed finding at this severity or higher: `critical`, `high`, `medium`, `low` or `never`. |
+| `fail-on` | `high` | Fail the job on a confirmed finding at this severity or higher: `critical`, `high`, `medium`, `low` or `never`, in any case. |
 | `comment` | `true` | Post the pull request comment. |
-| `timeout-minutes` | `30` | How long to wait for the result, from 1 to 360 minutes. |
+| `timeout-minutes` | `30` | How long to wait for the result: a whole number of minutes from 1 to 360. |
 | `foundry-version` | `stable` | Foundry version for `forge build`. |
 | `skip-build` | `false` | Set when an earlier step already built the project. |
 | `api-url` | `https://api.sapperagents.com` | Sapper API. |
-| `github-token` | `${{ github.token }}` | Token for the check run and the comment. Needs `checks: write` and `pull-requests: write`. |
+| `github-token` | `${{ github.token }}` | Token for the check run and the comment. Needs `checks: write` and `pull-requests: write`. When it is empty, the run writes neither and warns. |
 
 The comment edited in place is the one the workflow's own token posted, as `github-actions[bot]`. With another `github-token`, a run edits that comment if the token is allowed to, and otherwise posts a new one.
+
+`approve-permit2`, `comment` and `skip-build` take `true` or `false`, in any case. Anything else stops the run with an error naming the input.
+
+With a CI token, `disclosure-key`, `max-price`, `lane`, `rpc-url` and `approve-permit2` have no effect, and the run warns when any of them is set.
 
 ## Outputs
 
@@ -137,7 +141,7 @@ Each run pays Sapper's one-off price over [x402](https://www.x402.org), signed b
 | `base` | USDC on Base | a transfer authorization |
 | `home` | the home chain's own lane, where its dollar token takes transfer authorizations | a transfer authorization |
 
-`max-price` caps the price in US dollars. On the `sapr` lane the cap is checked against Sapper's own quote, so the amount of $SAPR the wallet signs follows that quote. Payment is taken only after your contracts deploy on the fork. When a Permit2 lane has no approval yet, the run stops before anything is charged and prints the one approval transaction to send from the paying wallet; `approve-permit2: true` sends it for you. The report is sealed to the paying wallet's disclosure key; sign in to the console with that wallet to open it. Fund the wallet with what you expect to spend and nothing more.
+`max-price` caps the price in US dollars. On the `sapr` lane the cap is checked against Sapper's own quote, so the amount of $SAPR the wallet signs follows that quote. Payment is taken only after your contracts deploy on the fork. When a Permit2 lane has no approval yet, the run stops before anything is charged and prints the one approval transaction to send from the paying wallet; `approve-permit2: true` sends it for you. Unless `disclosure-key` names another key, the report is sealed to the paying wallet's disclosure key; sign in to the console with that wallet to open it. Fund the wallet with what you expect to spend and nothing more.
 
 ## Paying with scan time
 

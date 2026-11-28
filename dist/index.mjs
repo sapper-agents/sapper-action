@@ -21005,11 +21005,13 @@ function permit2Approval(lane, tx) {
 }
 var reason = (err) => (err instanceof BaseError ? err.shortMessage : "The RPC endpoint did not answer.").replace(/https?:\/\/\S+/g, "the RPC endpoint").replace(/0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g, "an address");
 var dollars = (micro) => `$${(Number(micro) / 1e6).toLocaleString("en-US", { maximumFractionDigits: 6 })}`;
+var MAX_PRICE_CAP = 1000;
 function dollarUnits(amount) {
   const m = /^\$?(\d+)(?:\.(\d{1,6}))?$/.exec(amount.trim());
-  if (!m)
-    throw new RangeError(`max-price must be an amount in US dollars such as 25, got ${amount}`);
-  return BigInt(m[1]) * 1000000n + BigInt((m[2] ?? "").padEnd(6, "0"));
+  const units2 = m ? BigInt(m[1]) * 1000000n + BigInt((m[2] ?? "").padEnd(6, "0")) : 0n;
+  if (units2 <= 0n || units2 > BigInt(MAX_PRICE_CAP) * 1000000n)
+    throw new RangeError(`max-price must be an amount in US dollars above 0 and at most ${MAX_PRICE_CAP.toLocaleString("en-US")}, such as 25, got ${amount}.`);
+  return units2;
 }
 var isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var said = (body2) => typeof body2.error === "string" && body2.error || typeof body2.message === "string" && body2.message || "";
@@ -21209,10 +21211,14 @@ class Sapper {
 var CHECK = "Sapper preflight";
 var UNFINISHED = "Sapper could not finish this check, so nothing is confirmed either way. The job log says what stopped it. Run the check again; if it stops again, see https://sapperagents.com/status.";
 var annotation = (kind, message) => `::${kind}::${message.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")}`;
-var flag = (value, fallback2) => {
-  const v = (value ?? "").trim().toLowerCase();
-  return v === "true" ? true : v === "false" ? false : fallback2;
-};
+function flag(env, name, input, fallback2) {
+  const v = (env[name] ?? "").trim().toLowerCase();
+  if (!v)
+    return fallback2;
+  if (v !== "true" && v !== "false")
+    throw new ConfigError(`${input} must be true or false, got ${env[name]}.`);
+  return v === "true";
+}
 function units2(amount) {
   try {
     return dollarUnits(amount);
@@ -21221,8 +21227,7 @@ function units2(amount) {
   }
 }
 function paymentKey(raw) {
-  const text = raw.trim();
-  const key = text.startsWith("0x") ? text : `0x${text}`;
+  const key = raw.startsWith("0x") ? raw : `0x${raw}`;
   if (!/^0x[0-9a-fA-F]{64}$/.test(key))
     return null;
   try {
@@ -21232,39 +21237,65 @@ function paymentKey(raw) {
     return null;
   }
 }
+function inputs(env) {
+  const failOn = ((env.SAPPER_FAIL_ON ?? "").trim() || "high").toLowerCase();
+  if (!FAIL_ON.includes(failOn))
+    throw new ConfigError(`fail-on must be one of ${FAIL_ON.join(", ")}, got ${env.SAPPER_FAIL_ON}.`);
+  const minutes = (env.SAPPER_TIMEOUT_MINUTES ?? "").trim() || "30";
+  if (!/^\d+$/.test(minutes) || Number(minutes) < 1 || Number(minutes) > 360)
+    throw new ConfigError(`timeout-minutes must be a whole number of minutes from 1 to 360, got ${env.SAPPER_TIMEOUT_MINUTES}.`);
+  const api = (env.SAPPER_API ?? "").trim() || "https://api.sapperagents.com";
+  if (!safeUrl(api))
+    throw new ConfigError("api-url must be an https URL. Plain http works only on localhost or 127.0.0.1.");
+  const chain = (env.SAPPER_CHAIN_ID ?? "").trim();
+  if (chain && !(/^\d+$/.test(chain) && Number(chain) > 0))
+    throw new ConfigError(`chain-id must be a chain id such as 99901 (Elysium) or 4663 (Robinhood Chain), got ${env.SAPPER_CHAIN_ID}.`);
+  flag(env, "SAPPER_SKIP_BUILD", "skip-build", false);
+  flag(env, "SAPPER_APPROVE", "approve-permit2", false);
+  return { failOn, minutes: Number(minutes), api, chainId: chain ? Number(chain) : undefined, commenting: flag(env, "SAPPER_COMMENT", "comment", true) };
+}
 function authFromEnv(env) {
-  const payWith = (env.SAPPER_PAY_WITH || "").toLowerCase();
-  const lane = (env.SAPPER_LANE || "").toLowerCase();
+  const payWith = (env.SAPPER_PAY_WITH ?? "").trim().toLowerCase();
+  const lane = (env.SAPPER_LANE ?? "").trim().toLowerCase();
+  const token = (env.SAPPER_TOKEN ?? "").trim();
+  const key = (env.SAPPER_PAYMENT_KEY ?? "").trim();
   if (lane && !LANE_KINDS.includes(lane))
     return `lane must be one of ${LANE_KINDS.join(", ")}.`;
-  if (env.SAPPER_TOKEN && env.SAPPER_PAYMENT_KEY)
+  if (token && key)
     return "Set token or payment-key, and leave the other empty.";
-  if (env.SAPPER_TOKEN) {
+  if (token) {
     if (payWith && payWith !== "budget" && payWith !== "scan-time")
       return "With a CI token, pay-with is budget or scan-time.";
-    return { token: env.SAPPER_TOKEN, payWith: payWith === "scan-time" ? "scan-time" : "budget" };
+    return { token, payWith: payWith === "scan-time" ? "scan-time" : "budget" };
   }
-  if (env.SAPPER_PAYMENT_KEY) {
+  if (key) {
     if (payWith && payWith !== "x402" && payWith !== "scan-time")
       return "With a payment key, pay-with is x402 or scan-time.";
-    const key = paymentKey(env.SAPPER_PAYMENT_KEY);
-    if (!key)
+    const valid = paymentKey(key);
+    if (!valid)
       return "payment-key must be a wallet's private key: 64 hex characters, with or without 0x.";
-    const disclosureKey = env.SAPPER_DISCLOSURE_KEY?.trim();
+    const disclosureKey = (env.SAPPER_DISCLOSURE_KEY ?? "").trim();
     if (disclosureKey && !/^[A-Za-z0-9_-]{43}$/.test(disclosureKey))
-      return "disclosure-key must be a public key of 43 base64url characters.";
+      return "disclosure-key must be a public key of 43 base64url characters, without padding.";
+    const rpc2 = (env.SAPPER_RPC_URL ?? "").trim();
     return {
-      paymentKey: key,
+      paymentKey: valid,
       payWith: payWith === "scan-time" ? "scan-time" : "x402",
-      maxPrice: units2(env.SAPPER_MAX_PRICE || "25"),
+      maxPrice: units2((env.SAPPER_MAX_PRICE ?? "").trim() || "25"),
       ...lane ? { lane } : {},
       ...disclosureKey ? { disclosureKey } : {},
-      ...flag(env.SAPPER_APPROVE, false) ? { approve: env.SAPPER_RPC_URL ? { rpc: env.SAPPER_RPC_URL } : {} } : {}
+      ...flag(env, "SAPPER_APPROVE", "approve-permit2", false) ? { approve: rpc2 ? { rpc: rpc2 } : {} } : {}
     };
   }
   return null;
 }
+var PAYMENT_ONLY = { "disclosure-key": "SAPPER_DISCLOSURE_KEY", "max-price": "SAPPER_MAX_PRICE", lane: "SAPPER_LANE", "rpc-url": "SAPPER_RPC_URL" };
+function paymentOnly(env) {
+  const set = Object.entries(PAYMENT_ONLY).filter(([, name]) => (env[name] ?? "").trim()).map(([input]) => input);
+  return flag(env, "SAPPER_APPROVE", "approve-permit2", false) ? [...set, "approve-permit2"] : set;
+}
 var isObject3 = (v) => typeof v === "object" && v !== null;
+var list2 = (names) => names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 function write(file, text) {
   if (file)
     appendFileSync(file, text);
@@ -21285,45 +21316,36 @@ async function run(env, io) {
     say("error", message);
     return 1;
   };
-  const failOn = (env.SAPPER_FAIL_ON || "high").toLowerCase();
-  if (!FAIL_ON.includes(failOn))
-    return error(`fail-on must be one of ${FAIL_ON.join(", ")}`);
-  const minutes = Number(env.SAPPER_TIMEOUT_MINUTES || 30);
-  if (!Number.isFinite(minutes) || minutes < 1 || minutes > 360)
-    return error(`timeout-minutes must be a number of minutes from 1 to 360, got ${env.SAPPER_TIMEOUT_MINUTES}.`);
-  const api = env.SAPPER_API || "https://api.sapperagents.com";
-  if (!safeUrl(api))
-    return error("api-url must be an https URL. Plain http works only on localhost or 127.0.0.1.");
-  const gh = fromEnv(env, env.GITHUB_TOKEN ?? "");
-  const publish = new Publisher(gh, io.githubFetch);
-  const sapper = new Sapper(api, io.sapperFetch);
-  const flush = () => publish.warnings.splice(0).forEach((w) => say("warning", w));
-  const commenting = flag(env.SAPPER_COMMENT, true);
-  let auth;
+  let given;
   let found;
   try {
+    given = inputs(env);
     found = authFromEnv(env);
   } catch (err) {
     return error(err.message);
   }
   if (typeof found === "string")
     return error(found);
-  if (found)
-    auth = found;
-  else if (gh.fromFork) {
-    const why = env.GITHUB_EVENT_NAME === "pull_request_target" ? "the workflow passed no token or payment-key for it" : "GitHub does not pass secrets to workflows run for forks";
-    say("notice", `Sapper skipped this pull request: it comes from a fork, and ${why}.`);
-    return 0;
-  } else if (gh.author === "dependabot[bot]") {
-    say("notice", "Sapper skipped this pull request: Dependabot opened it, and GitHub does not pass Actions secrets to workflows run for Dependabot's pull requests.");
-    return 0;
-  } else
+  const { failOn, minutes, commenting } = given;
+  const gh = fromEnv(env, (env.GITHUB_TOKEN ?? "").trim());
+  if (!found) {
+    if (gh.fromFork) {
+      const why = env.GITHUB_EVENT_NAME === "pull_request_target" ? "the workflow passed no token or payment-key for it" : "GitHub does not pass secrets to workflows run for forks";
+      say("notice", `Sapper skipped this pull request: it comes from a fork, and ${why}.`);
+      return 0;
+    }
+    if (gh.author === "dependabot[bot]") {
+      say("notice", "Sapper skipped this pull request: Dependabot opened it, and GitHub does not pass Actions secrets to workflows run for Dependabot's pull requests.");
+      return 0;
+    }
     return error("Set token (a CI token from the Sapper console) or payment-key (a wallet that pays per run).");
+  }
+  const auth = found;
+  const ignored = "token" in auth ? paymentOnly(env) : [];
+  if (ignored.length)
+    say("warning", `${list2(ignored)} ${ignored.length === 1 ? "applies" : "apply"} only when paying per run with payment-key, so this run ignores ${ignored.length === 1 ? "it" : "them"}.`);
   let body2;
   try {
-    const chainId = env.SAPPER_CHAIN_ID ? Number(env.SAPPER_CHAIN_ID) : undefined;
-    if (chainId !== undefined && (!Number.isInteger(chainId) || chainId <= 0))
-      throw new ConfigError(`chain-id must be a chain id such as 99901, got ${env.SAPPER_CHAIN_ID}.`);
     const context = {
       ...gh.repository ? { repository: gh.repository } : {},
       ...gh.ref ? { ref: gh.ref } : {},
@@ -21331,13 +21353,18 @@ async function run(env, io) {
       ...gh.pullRequest !== null ? { pullRequest: gh.pullRequest } : {},
       ...gh.runUrl ? { runUrl: gh.runUrl } : {}
     };
-    body2 = request(resolve2(env.SAPPER_DIRECTORY || "."), env.SAPPER_CONFIG || "sapper.json", context, (w) => say("warning", w));
-    if (chainId)
-      body2 = { ...body2, chainId };
+    body2 = request(resolve2(env.SAPPER_DIRECTORY || "."), (env.SAPPER_CONFIG ?? "").trim() || "sapper.json", context, (w) => say("warning", w));
+    if (given.chainId)
+      body2 = { ...body2, chainId: given.chainId };
   } catch (err) {
     return error(err.message);
   }
   const declared = { contracts: body2.contracts.map((c) => c.name), rules: body2.rules.length };
+  if (!gh.token)
+    say("warning", "github-token is empty, so this run writes no check run and no pull request comment. The job's result and outputs still carry the outcome.");
+  const publish = new Publisher(gh, io.githubFetch);
+  const sapper = new Sapper(given.api, io.sapperFetch);
+  const flush = () => publish.warnings.splice(0).forEach((w) => say("warning", w));
   const check = await publish.startCheck(CHECK);
   const post = async (p, waited) => {
     if (commenting)
