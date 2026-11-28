@@ -1,0 +1,159 @@
+# Sapper Preflight
+
+Sapper attacks the contracts in every pull request before they ship.
+
+**Availability.** Pull request checks open with Sapper's Elysium release. Until then Sapper's API does not accept them, and a run ends with "Sapper did not start the check". [sapperagents.com/status](https://sapperagents.com/status) shows what is running today.
+
+The action builds your Foundry project and sends the compiled contracts to Sapper. Sapper deploys them from a fresh account on a private fork of its home chain (or another chain it watches, with `chain-id`), and its Breaker tries to break the rules you declare or move value to an outside account. Anything it finds is replayed independently before your pull request hears about it.
+
+The pull request gets one comment, edited in place on every run, and a check run. Both show the outcome and how many confirmed findings there are at each severity. Finding details never appear on GitHub: the report is sealed to your disclosure key and opens in the [Sapper console](https://sapperagents.com/dashboard).
+
+## Quick start
+
+1. In the Sapper console, open **Pull requests** and create a CI token. Add it to your repository as the Actions secret `SAPPER_CI_TOKEN`.
+2. Add `sapper.json` beside `foundry.toml` (see below).
+3. Add `.github/workflows/sapper.yml`:
+
+```yaml
+name: Sapper
+on: pull_request
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: sapper-agents/sapper-action@v0.1.0
+        with:
+          token: ${{ secrets.SAPPER_CI_TOKEN }}
+```
+
+A CI token runs on the monthly compute budget that comes with a contract Sapper watches for you. Without one, pay per run instead (see [Paying per run](#paying-per-run)).
+
+## sapper.json
+
+```json
+{
+  "contracts": [
+    { "name": "RewardsVault", "args": ["5 ether"] }
+  ],
+  "setup": [
+    { "to": "$RewardsVault", "fn": "initialize(address)", "args": ["$deployer"] },
+    { "to": "$RewardsVault", "fn": "fund()", "value": "10 ether" }
+  ],
+  "rules": "sapper.rules.json"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `contracts` | Contracts to deploy, in order. `name` is the contract name in your build output; add `path` (for example `src/Vault.sol`) when two files define the same name. `args` are constructor arguments; `value` is ETH sent to the constructor. |
+| `setup` | Calls the deployer makes after every contract exists, such as `initialize` or funding. Leave out `fn` to send plain ETH. |
+| `rules` | A rules file, or the rules inline. Same format as registering a contract in the console. |
+| `watchTokens` | Tokens whose balance Sapper also watches on the attacking account. |
+| `primary` | The contract the report is about. Defaults to the first one. |
+| `out` | Foundry's build directory, if it is not `out`. |
+
+`$RewardsVault` stands for that contract's address on the fork and `$deployer` for the fresh account that deployed it. Amounts may be written as `10 ether` or `5 gwei` anywhere a number goes.
+
+A rule compares two values, each a view call or a constant:
+
+```json
+[
+  {
+    "id": "owner-fixed",
+    "description": "The vault stays owned by the account that deployed it",
+    "lhs": { "call": { "target": "$RewardsVault", "fn": "owner() view returns (address)" } },
+    "op": "==",
+    "rhs": { "const": "$deployer" },
+    "severity": "Critical"
+  }
+]
+```
+
+`op` is one of `==`, `!=`, `>=`, `<=`, `>`, `<`. Each rule reads a contract the check deploys, or `$deployer`, as its target or an argument, so a check tests your code and nothing already live. With no rules, only value moved to the attacking account counts.
+
+The [example project](example) holds a vault with a seeded bug, its `sapper.json` and its rules.
+
+## Inputs
+
+| Input | Default | |
+|---|---|---|
+| `token` | | CI token from the console. |
+| `payment-key` | | Private key of a wallet that pays per run instead. |
+| `pay-with` | `budget` with a token, `x402` with a key | `scan-time` pays from the scan time of the workspace (token) or the wallet (key). |
+| `lane` | first one offered | The lane a payment key pays on: `base`, `elysium`, `sapr` or `home`. |
+| `max-price` | `25` | Most the action pays for one run, in US dollars. |
+| `approve-permit2` | `false` | Send the one Permit2 approval a lane on Elysium needs, then pay. |
+| `rpc-url` | the chain's public RPC | Endpoint for that approval. |
+| `chain-id` | Sapper's home chain | The chain the contracts deploy onto. Another chain must be one Sapper watches. |
+| `disclosure-key` | | Public key to seal a paid run's report to. Defaults to the key the paying wallet opens in the console. |
+| `config` | `sapper.json` | Path to the config, relative to `working-directory`. |
+| `working-directory` | `.` | The Foundry project. |
+| `fail-on` | `high` | Fail the job on a confirmed finding at this severity or higher: `critical`, `high`, `medium`, `low` or `never`. |
+| `comment` | `true` | Post the pull request comment. |
+| `timeout-minutes` | `30` | How long to wait for the result. |
+| `foundry-version` | `stable` | Foundry version for `forge build`. |
+| `skip-build` | `false` | Set when an earlier step already built the project. |
+| `api-url` | `https://api.sapperagents.com` | Sapper API. |
+
+## Outputs
+
+`result` (`passed`, `found`, `advisory` or `incomplete`), `report-url`, `critical` and `high`.
+
+## Paying per run
+
+```yaml
+      - uses: sapper-agents/sapper-action@v0.1.0
+        with:
+          payment-key: ${{ secrets.SAPPER_PAYMENT_KEY }}
+          max-price: "25"
+```
+
+Each run pays Sapper's one-off price over [x402](https://www.x402.org), signed by that wallet on the first lane Sapper offers that it can pay, or on the one `lane` names:
+
+| `lane` | Pays with | Signed as |
+|---|---|---|
+| `elysium` | USDC on Elysium | a Permit2 transfer; the wallet approves Permit2 once for USDC |
+| `sapr` | $SAPR on Elysium, at the quoted discount | a Permit2 transfer; the wallet approves Permit2 once for $SAPR |
+| `base` | USDC on Base | a transfer authorization |
+| `home` | the home chain's own lane, where its dollar token takes transfer authorizations | a transfer authorization |
+
+`max-price` caps what a run may cost in US dollars, whichever lane pays. Payment is taken only after your contracts deploy on the fork. When a Permit2 lane has no approval yet, the run stops before anything is charged and prints the one approval transaction to send from the paying wallet; `approve-permit2: true` sends it for you. The report is sealed to the paying wallet's disclosure key; sign in to the console with that wallet to open it. Fund the wallet with what you expect to spend and nothing more.
+
+## Paying with scan time
+
+Once $SAPR launches on Elysium, holding it accrues scan time, and a pull request check can spend it. With a CI token, `pay-with: scan-time` spends the workspace's scan time. With a payment key, the wallet signs a one-time message for the run and its own scan time pays; no transfer is made.
+
+```yaml
+      - uses: sapper-agents/sapper-action@v0.1.0
+        with:
+          payment-key: ${{ secrets.SAPPER_PAYMENT_KEY }}
+          pay-with: scan-time
+```
+
+## What runs where
+
+The action only compiles. Your contracts execute on Sapper's private fork, never on the runner and never on a live network. The source and bytecode you send are held encrypted while the scan runs and deleted when it ends; a confirmed finding keeps its sealed reproduction.
+
+Pull requests from forks receive no secrets from GitHub, so the action skips them with a notice.
+
+A pass means the Breaker broke none of your rules on this fork within its step and compute limits. It does not replace an audit.
+
+## Development
+
+The action runs `dist/index.mjs`, built from `src/` with Bun and committed. Tests need [Foundry](https://getfoundry.sh) to compile the example project.
+
+```sh
+bun install
+bun test
+bun run typecheck
+bun run build   # then commit dist/index.mjs; CI fails when it is out of date
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

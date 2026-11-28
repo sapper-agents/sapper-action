@@ -1,0 +1,108 @@
+name: Sapper Preflight
+description: Attack the contracts in every pull request on a private fork before they ship.
+author: Sapper
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  token:
+    description: CI token from the Sapper console. Runs on your monthly compute budget, or on your scan time with pay-with scan-time. Store it as a secret.
+    required: false
+  payment-key:
+    description: Private key of a wallet that pays per run, from any lane Sapper offers that an EVM wallet can pay (USDC on Elysium or Base, $SAPR, or the home chain's own lane), or from its scan time. Store it as a secret.
+    required: false
+  pay-with:
+    description: How a run is paid. With a token, budget (default) or scan-time. With a payment key, x402 (default) or scan-time.
+    required: false
+  lane:
+    description: The x402 lane a payment key pays on, one of base, elysium, sapr or home. Defaults to the first lane Sapper offers that the key can pay.
+    required: false
+  max-price:
+    description: Most the action will pay for one run, in US dollars, when paying per run.
+    default: "25"
+  approve-permit2:
+    description: Send the one Permit2 approval a lane on Elysium needs from the paying wallet, then pay. Without it the run stops and prints the approval to send.
+    default: "false"
+  rpc-url:
+    description: RPC endpoint for the Permit2 approval. Defaults to the chain's public endpoint.
+    required: false
+  chain-id:
+    description: The chain the contracts deploy onto for the check. Defaults to Sapper's home chain.
+    required: false
+  disclosure-key:
+    description: Public key to seal the report to when paying per run. Defaults to the key the paying wallet opens in the Sapper console.
+    required: false
+  config:
+    description: Path to sapper.json, relative to working-directory.
+    default: sapper.json
+  working-directory:
+    description: The Foundry project to build and check.
+    default: .
+  fail-on:
+    description: Fail the job on a confirmed finding of this severity or higher. One of critical, high, medium, low, never.
+    default: high
+  comment:
+    description: Post the result as one pull request comment, updated in place on each run.
+    default: "true"
+  timeout-minutes:
+    description: How long to wait for the result.
+    default: "30"
+  foundry-version:
+    description: Foundry version to build with.
+    default: stable
+  skip-build:
+    description: Set to true when an earlier step already ran forge build.
+    default: "false"
+  api-url:
+    description: Sapper API.
+    default: https://api.sapperagents.com
+  github-token:
+    description: Token for the check run and the comment. Needs checks and pull-requests write.
+    default: ${{ github.token }}
+
+outputs:
+  result:
+    description: passed, found, advisory or incomplete.
+    value: ${{ steps.sapper.outputs.result }}
+  report-url:
+    description: The run in the Sapper console, where the sealed report opens.
+    value: ${{ steps.sapper.outputs.report-url }}
+  critical:
+    description: Confirmed Critical findings.
+    value: ${{ steps.sapper.outputs.critical }}
+  high:
+    description: Confirmed High findings.
+    value: ${{ steps.sapper.outputs.high }}
+
+runs:
+  using: composite
+  steps:
+    - if: inputs.skip-build != 'true'
+      uses: foundry-rs/foundry-toolchain@v1
+      with:
+        version: ${{ inputs.foundry-version }}
+    - if: inputs.skip-build != 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: forge build
+    - id: sapper
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/dist/index.mjs"
+      env:
+        SAPPER_TOKEN: ${{ inputs.token }}
+        SAPPER_PAYMENT_KEY: ${{ inputs.payment-key }}
+        SAPPER_PAY_WITH: ${{ inputs.pay-with }}
+        SAPPER_LANE: ${{ inputs.lane }}
+        SAPPER_MAX_PRICE: ${{ inputs.max-price }}
+        SAPPER_APPROVE: ${{ inputs.approve-permit2 }}
+        SAPPER_RPC_URL: ${{ inputs.rpc-url }}
+        SAPPER_CHAIN_ID: ${{ inputs.chain-id }}
+        SAPPER_DISCLOSURE_KEY: ${{ inputs.disclosure-key }}
+        SAPPER_CONFIG: ${{ inputs.config }}
+        SAPPER_DIRECTORY: ${{ inputs.working-directory }}
+        SAPPER_FAIL_ON: ${{ inputs.fail-on }}
+        SAPPER_COMMENT: ${{ inputs.comment }}
+        SAPPER_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        SAPPER_API: ${{ inputs.api-url }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}

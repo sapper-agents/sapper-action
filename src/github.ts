@@ -1,0 +1,87 @@
+import { existsSync, readFileSync } from "node:fs";
+import { MARKER } from "./render";
+
+type Fetch = typeof fetch;
+
+export type GitHub = {
+  api: string;
+  repository: string;
+  token: string;
+  sha: string;
+  pullRequest: number | null;
+  fromFork: boolean;
+  runUrl: string;
+  ref: string;
+};
+
+export function fromEnv(env: NodeJS.ProcessEnv, token: string): GitHub {
+  const event = env.GITHUB_EVENT_PATH && existsSync(env.GITHUB_EVENT_PATH) ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")) : {};
+  const pr = event.pull_request;
+  return {
+    api: env.GITHUB_API_URL ?? "https://api.github.com",
+    repository: env.GITHUB_REPOSITORY ?? "",
+    token,
+    // On pull_request events GITHUB_SHA is the merge commit; checks belong on the head commit.
+    sha: pr?.head?.sha ?? env.GITHUB_SHA ?? "",
+    pullRequest: typeof pr?.number === "number" ? pr.number : null,
+    fromFork: Boolean(pr && pr.head?.repo?.full_name && pr.head.repo.full_name !== pr.base?.repo?.full_name),
+    runUrl: env.GITHUB_SERVER_URL && env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}` : "",
+    ref: env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME || "",
+  };
+}
+
+// A missing permission (a pull request from a fork, or no `checks: write`) costs the comment or the
+// check, never the job: the job's own exit code still carries the result.
+export class Publisher {
+  warnings: string[] = [];
+  constructor(readonly gh: GitHub, readonly fetcher: Fetch = fetch) {}
+
+  private async call(method: string, path: string, body?: unknown) {
+    const res = await this.fetcher(`${this.gh.api}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${this.gh.token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "content-type": "application/json", "user-agent": "sapper-action" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${(await res.text()).slice(0, 200)}`);
+    return res.status === 204 ? null : res.json();
+  }
+
+  private async attempt<T>(what: string, run: () => Promise<T>): Promise<T | null> {
+    if (!this.gh.token || !this.gh.repository) return null;
+    try {
+      return await run();
+    } catch (err) {
+      this.warnings.push(`Could not ${what}: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  startCheck(name: string, detailsUrl?: string) {
+    return this.attempt("create the check run (the workflow needs `checks: write`)", async () => {
+      const run = (await this.call("POST", `/repos/${this.gh.repository}/check-runs`, { name, head_sha: this.gh.sha, status: "in_progress", started_at: new Date().toISOString(), ...(detailsUrl ? { details_url: detailsUrl } : {}) })) as { id: number };
+      return run.id;
+    });
+  }
+
+  finishCheck(id: number | null, conclusion: string, title: string, summary: string, detailsUrl?: string) {
+    if (id === null) return Promise.resolve(null);
+    return this.attempt("complete the check run", () =>
+      this.call("PATCH", `/repos/${this.gh.repository}/check-runs/${id}`, { status: "completed", conclusion, completed_at: new Date().toISOString(), output: { title, summary }, ...(detailsUrl ? { details_url: detailsUrl } : {}) }),
+    );
+  }
+
+  // One comment per pull request, found by its marker and edited in place on every run.
+  upsertComment(body: string) {
+    const pr = this.gh.pullRequest;
+    if (pr === null) return Promise.resolve(null);
+    return this.attempt("write the pull request comment (the workflow needs `pull-requests: write`)", async () => {
+      for (let page = 1; page <= 20; page++) {
+        const comments = (await this.call("GET", `/repos/${this.gh.repository}/issues/${pr}/comments?per_page=100&page=${page}`)) as { id: number; body?: string }[];
+        const mine = comments.find((c) => c.body?.startsWith(MARKER));
+        if (mine) return this.call("PATCH", `/repos/${this.gh.repository}/issues/comments/${mine.id}`, { body });
+        if (comments.length < 100) break;
+      }
+      return this.call("POST", `/repos/${this.gh.repository}/issues/${pr}/comments`, { body });
+    });
+  }
+}

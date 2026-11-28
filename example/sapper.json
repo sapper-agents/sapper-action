@@ -1,0 +1,10 @@
+{
+  "contracts": [
+    { "name": "RewardsVault", "args": ["5 ether"] }
+  ],
+  "setup": [
+    { "to": "$RewardsVault", "fn": "initialize(address)", "args": ["$deployer"] },
+    { "to": "$RewardsVault", "fn": "fund()", "value": "10 ether" }
+  ],
+  "rules": "sapper.rules.json"
+}
