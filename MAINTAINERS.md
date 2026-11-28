@@ -34,7 +34,7 @@ A fix made here goes into `integrations/github-action` in the same form, so the 
 Tag a release once CI is green, and point the README's `uses:` lines at it:
 
 ```sh
-git tag -s v0.1.1 -m "sapper-action v0.1.1" && git push origin v0.1.1
+git tag -s v0.2.0 -m "sapper-action v0.2.0" && git push origin v0.2.0
 ```
 
 Listing on GitHub Marketplace is done by the owner from the repository's release page (Publish this Action to the GitHub Marketplace).
