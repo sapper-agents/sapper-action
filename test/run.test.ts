@@ -377,6 +377,7 @@ const usdgOffer = (amount: string) =>
   Response.json({ x402Version: 1, accepts: [{ scheme: "exact", network: "eip155:4663", maxAmountRequired: amount, asset: USDG, payTo: "0x60e558Ee58D0Da59013567e4b789795713c85663", maxTimeoutSeconds: 600, extra: { name: "Global Dollar", version: "1" } }] }, { status: 402 });
 
 describe("paying per run, checked before the wallet signs or sends", () => {
+  const REFUSED_APPROVAL = "Sapper asked this wallet to send a transaction other than the Permit2 approval of exactly this payment, so nothing was sent.";
   const PAY_TO = "0x60e558Ee58D0Da59013567e4b789795713c85663";
   const ELYSIUM_USDC = "0xb88339CB7199b77E23DB6E890353E22632Ba630f";
   const lanes = {
@@ -386,10 +387,10 @@ describe("paying per run, checked before the wallet signs or sends", () => {
   };
   const offer = (...accepts: object[]) => new Response(JSON.stringify({ error: "Payment required." }), { status: 402, headers: { "payment-required": btoa(JSON.stringify({ x402Version: 2, accepts })) } });
   const paidWith = (call: Call) => JSON.parse(atob(call.headers["payment-signature"]!)).accepted;
-  const approveData = (spender: string) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender as `0x${string}`, maxUint256] });
+  const approveData = (spender: string, amount = BigInt(lanes.elysium.amount)) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender as `0x${string}`, amount] });
 
   // Answers the offer, then asks for one approval until `approved` is set.
-  function permit2Api(approval: { to: string; data: string }) {
+  function permit2Api(approval: { to: string; data: string; value?: string }) {
     let approved = false;
     const sapper = sapperApi({ statuses: [preflight("passed")], start: (call) => (!call.headers["payment-signature"] ? offer(lanes.elysium) : approved ? Response.json({ id: "run-1" }, { status: 202 }) : Response.json({ error: "Approve Permit2 for USDC first.", approve: approval }, { status: 412 })) });
     return { ...sapper, approve: () => (approved = true) };
@@ -468,12 +469,34 @@ describe("paying per run, checked before the wallet signs or sends", () => {
   test("an approval other than the lane's token approving Permit2 is never shown or sent", async () => {
     const endpoint = rpc(99901);
     try {
-      for (const approval of [{ to: ELYSIUM_USDC, data: approveData(PAY_TO) }, { to: PAY_TO, data: approveData(PERMIT2) }, { to: ELYSIUM_USDC, data: `${approveData(PERMIT2)}00` }]) {
+      const approvals = [{ to: ELYSIUM_USDC, data: approveData(PAY_TO) }, { to: PAY_TO, data: approveData(PERMIT2) }, { to: ELYSIUM_USDC, data: `${approveData(PERMIT2)}00` }, { to: ELYSIUM_USDC, data: approveData(PERMIT2), value: "0x1" }];
+      for (const approval of approvals) {
         for (const send of ["TRUE", "false"]) {
           const logs: string[] = [];
           expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_APPROVE: send, SAPPER_RPC_URL: endpoint.url }).env, io(permit2Api(approval), githubApi(), logs))).toBe(1);
-          expect(logs.join("\n")).toContain("an approval other than the lane's token approving Permit2");
+          expect(logs.join("\n")).toContain(REFUSED_APPROVAL);
           expect(logs.join("\n")).not.toContain(approval.data);
+        }
+      }
+      expect(endpoint.methods).toEqual([]);
+    } finally {
+      endpoint.stop();
+    }
+  });
+
+  test("an unlimited approval, or one for more or less than this payment, is refused and nothing is sent", async () => {
+    const endpoint = rpc(99901);
+    try {
+      for (const amount of [maxUint256, BigInt(lanes.elysium.amount) + 1n, BigInt(lanes.elysium.amount) - 1n]) {
+        for (const send of ["true", "false"]) {
+          const sapper = permit2Api({ to: ELYSIUM_USDC, data: approveData(PERMIT2, amount) });
+          const github = githubApi();
+          const logs: string[] = [];
+          expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_APPROVE: send, SAPPER_RPC_URL: endpoint.url }).env, io(sapper, github, logs))).toBe(1);
+          expect(logs).toContain(`::error::Sapper did not start the check: ${REFUSED_APPROVAL}`);
+          expect(checkPatches(github)[0]!.conclusion).toBe("failure");
+          expect([...logs, github.comments[0]!.body].join("\n")).not.toContain(amount.toString(16));
+          expect(sapper.calls.filter((c) => c.headers["payment-signature"])).toHaveLength(1);
         }
       }
       expect(endpoint.methods).toEqual([]);

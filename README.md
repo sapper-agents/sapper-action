@@ -136,14 +136,14 @@ Each run pays Sapper's one-off price over [x402](https://www.x402.org), signed b
 
 | `lane` | Pays with | Signed as |
 |---|---|---|
-| `elysium` | USDC on Elysium | a Permit2 transfer; the wallet approves Permit2 once for USDC |
-| `sapr` | $SAPR on Elysium, at the quoted discount | a Permit2 transfer; the wallet approves Permit2 once for $SAPR |
+| `elysium` | USDC on Elysium | a Permit2 transfer, after the wallet approves Permit2 for the run's amount of USDC |
+| `sapr` | $SAPR on Elysium, at the quoted discount | a Permit2 transfer, after the wallet approves Permit2 for the run's amount of $SAPR |
 | `base` | USDC on Base | a transfer authorization |
 | `home` | the home chain's own lane, where its dollar token takes transfer authorizations | a transfer authorization |
 
 `max-price` caps the price in US dollars. On the `sapr` lane the cap is checked against Sapper's own quote, so the amount of $SAPR the wallet signs follows that quote. Payment is taken only after your contracts deploy on the fork. Fund the wallet with what you expect to spend and nothing more.
 
-When a Permit2 lane has no approval yet, the run stops before anything is charged and prints the one approval transaction to send from the paying wallet. `approve-permit2: true` sends it for you.
+When the wallet has not approved Permit2 for the run's amount, the run stops before anything is charged and prints the one transaction to send from the paying wallet: an approval of exactly that amount. `approve-permit2: true` sends it for you. The action never sends any other approval, unlimited ones included.
 
 Unless `disclosure-key` names another key, the report is sealed to the paying wallet's disclosure key. Sign in to the console with that wallet to open it.
 

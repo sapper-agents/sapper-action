@@ -1,7 +1,7 @@
-import { BaseError, createPublicClient, createWalletClient, decodeFunctionData, defineChain, encodeFunctionData, erc20Abi, getAddress, http, isAddress, keccak256, type Address, type Hex } from "viem";
+import { BaseError, createPublicClient, createWalletClient, defineChain, getAddress, http, keccak256, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { sealedBoxPublicKey } from "./disclosure";
-import { chainIdOf, costOf, laneText, paymentHeaders, PERMIT2, pickLane, preflightMessage, readOffer, signPayment, type Lane, type LaneKind } from "./pay";
+import { chainIdOf, checkApproval, costOf, laneText, paymentHeaders, pickLane, preflightMessage, readOffer, signPayment, type Lane, type LaneKind } from "./pay";
 import { FINISHED, type Preflight } from "./render";
 
 type Fetch = typeof fetch;
@@ -48,22 +48,15 @@ const NOT_OPEN = "Pull request checks are not open yet, so nothing ran. They ope
 const STATUS_PAGE = "https://sapperagents.com/status";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// The only approval a Permit2 lane may ask for: the lane's own token approving Permit2. Anything else is refused
-// before it is shown or sent.
+// The only approval a Permit2 lane may ask for: the lane's own token approving Permit2 for exactly this payment, with
+// no value. Anything else is refused before it is shown or sent.
 function permit2Approval(lane: Lane, tx: Record<string, unknown>) {
-  const refuse = () => new Refused("Sapper asked for an approval other than the lane's token approving Permit2, so nothing was sent or charged.", 412);
-  const data = String(tx.data ?? "").toLowerCase() as Hex;
-  if (typeof tx.to !== "string" || !isAddress(tx.to) || getAddress(tx.to) !== getAddress(lane.asset)) throw refuse();
-  let call;
   try {
-    call = decodeFunctionData({ abi: erc20Abi, data });
-  } catch {
-    throw refuse();
+    checkApproval(lane, { chainId: chainIdOf(lane), to: String(tx.to ?? ""), data: String(tx.data ?? ""), value: tx.value });
+  } catch (err) {
+    throw new Refused((err as Error).message, 412);
   }
-  if (call.functionName !== "approve") throw refuse();
-  const [spender, amount] = call.args;
-  if (getAddress(spender) !== PERMIT2 || encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender, amount] }) !== data) throw refuse();
-  return { to: getAddress(tx.to), data, chainId: chainIdOf(lane) };
+  return { to: getAddress(String(tx.to)), data: String(tx.data).toLowerCase() as Hex, chainId: chainIdOf(lane) };
 }
 
 // viem's one-line reason, without the endpoint or any address: an RPC URL often carries a provider key.

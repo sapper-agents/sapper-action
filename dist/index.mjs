@@ -20262,10 +20262,8 @@ function http(url, config = {}) {
 // node_modules/viem/_esm/index.js
 init_abis();
 init_base();
-init_decodeFunctionData();
 init_encodeFunctionData();
 init_getAddress();
-init_isAddress();
 
 // node_modules/viem/_esm/utils/chain/defineChain.js
 function defineChain2(chain) {
@@ -20936,6 +20934,12 @@ async function signPayment(account, lane, resource, now = Math.floor(Date.now() 
   });
   return { ...base, payload: { signature, permit2Authorization } };
 }
+function checkApproval(lane, tx) {
+  const exact = encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [PERMIT2, BigInt(lane.amount)] });
+  const ok = tx.chainId === chainIdOf(lane) && tx.to.toLowerCase() === lane.asset.toLowerCase() && tx.data.toLowerCase() === exact && tx.value === undefined;
+  if (!ok)
+    throw new RangeError("Sapper asked this wallet to send a transaction other than the Permit2 approval of exactly this payment, so nothing was sent.");
+}
 var encode5 = (v) => toBase64(JSON.stringify(v));
 function paymentHeaders(p) {
   if (kindOf(p.accepted) === "home")
@@ -20992,22 +20996,12 @@ var NOT_OPEN = "Pull request checks are not open yet, so nothing ran. They open 
 var STATUS_PAGE = "https://sapperagents.com/status";
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function permit2Approval(lane, tx) {
-  const refuse = () => new Refused("Sapper asked for an approval other than the lane's token approving Permit2, so nothing was sent or charged.", 412);
-  const data = String(tx.data ?? "").toLowerCase();
-  if (typeof tx.to !== "string" || !isAddress(tx.to) || getAddress(tx.to) !== getAddress(lane.asset))
-    throw refuse();
-  let call3;
   try {
-    call3 = decodeFunctionData({ abi: erc20Abi, data });
-  } catch {
-    throw refuse();
+    checkApproval(lane, { chainId: chainIdOf(lane), to: String(tx.to ?? ""), data: String(tx.data ?? ""), value: tx.value });
+  } catch (err) {
+    throw new Refused(err.message, 412);
   }
-  if (call3.functionName !== "approve")
-    throw refuse();
-  const [spender, amount] = call3.args;
-  if (getAddress(spender) !== PERMIT2 || encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender, amount] }) !== data)
-    throw refuse();
-  return { to: getAddress(tx.to), data, chainId: chainIdOf(lane) };
+  return { to: getAddress(String(tx.to)), data: String(tx.data).toLowerCase(), chainId: chainIdOf(lane) };
 }
 var reason = (err) => (err instanceof BaseError ? err.shortMessage : "The RPC endpoint did not answer.").replace(/https?:\/\/\S+/g, "the RPC endpoint").replace(/0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g, "an address");
 var dollars = (micro) => `$${(Number(micro) / 1e6).toLocaleString("en-US", { maximumFractionDigits: 6 })}`;
