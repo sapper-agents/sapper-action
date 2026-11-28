@@ -37,7 +37,7 @@ export function toWei(text: string) {
   if (!m) return text;
   const decimals = UNITS[m[3]!]!;
   const frac = m[2] ?? "";
-  if (frac.length > decimals) throw new ConfigError(`${text} has more decimals than ${m[3]} allows`);
+  if (frac.length > decimals) throw new ConfigError(`${text} has more decimals than ${m[3]} allows.`);
   return (BigInt(m[1]!) * 10n ** BigInt(decimals) + BigInt(frac.padEnd(decimals, "0") || "0")).toString();
 }
 
@@ -106,7 +106,7 @@ function target(v: unknown, at: string, names: string[], out: string[]) {
 // primary contract. Rules are checked on their own, since they may live in another file.
 function checkConfig(cfg: unknown, out: string[]): cfg is Config {
   if (!isObject(cfg)) {
-    out.push("expected a JSON object.");
+    out.push("the file must be a JSON object.");
     return false;
   }
   known(cfg, "", "Its", ["contracts", "setup", "rules", "watchTokens", "primary", "out", "chainId"], out);
@@ -261,7 +261,7 @@ export function preflightBody(cfg: Config, opts: { root: string; label: string; 
   if (typeof rawRules === "string") {
     if (!within(opts.root, rawRules)) throw new ConfigError(`${opts.label}: rules points to ${rawRules}, outside the project. Keep the rules file inside it.`);
     const file = resolve(opts.root, rawRules);
-    if (!existsSync(file)) throw new ConfigError(`${opts.label} points to a rules file at ${rawRules}, and there is none.`);
+    if (!existsSync(file)) throw new ConfigError(`${opts.label} points to a rules file at ${rawRules}, which does not exist.`);
     [rulesLabel, base] = [rawRules, ""];
     rawRules = readJson(file, rawRules);
   }

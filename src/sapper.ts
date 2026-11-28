@@ -225,7 +225,7 @@ export class Sapper {
 
   // Signed for the lane's chain, after the endpoint confirms it serves that chain.
   private async sendApproval(key: Hex, tx: { to: Address; data: Hex; chainId: number }, rpc = RPC[tx.chainId]) {
-    if (!rpc) throw new Refused(`Give an RPC endpoint for chain ${tx.chainId} to send the Permit2 approval. Nothing was charged.`, 412);
+    if (!rpc) throw new Refused(`Set rpc-url to an endpoint for chain ${tx.chainId} so the action can send the Permit2 approval. Nothing was charged.`, 412);
     const chain = defineChain({ id: tx.chainId, name: `chain ${tx.chainId}`, nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [rpc] } } });
     const transport = http(rpc, { timeout: TIMEOUT_MS });
     try {

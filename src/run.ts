@@ -70,11 +70,11 @@ export function authFromEnv(env: Env): Auth | string | null {
   if (lane && !LANE_KINDS.includes(lane as LaneKind)) return `lane must be one of ${LANE_KINDS.join(", ")}.`;
   if (token && key) return "Set token or payment-key, and leave the other empty.";
   if (token) {
-    if (payWith && payWith !== "budget" && payWith !== "scan-time") return "With a CI token, pay-with is budget or scan-time.";
+    if (payWith && payWith !== "budget" && payWith !== "scan-time") return "With a CI token, pay-with must be budget or scan-time.";
     return { token, payWith: payWith === "scan-time" ? "scan-time" : "budget" };
   }
   if (key) {
-    if (payWith && payWith !== "x402" && payWith !== "scan-time") return "With a payment key, pay-with is x402 or scan-time.";
+    if (payWith && payWith !== "x402" && payWith !== "scan-time") return "With a payment key, pay-with must be x402 or scan-time.";
     const valid = paymentKey(key);
     if (!valid) return "payment-key must be a wallet's private key: 64 hex characters, with or without 0x.";
     const disclosureKey = (env.SAPPER_DISCLOSURE_KEY ?? "").trim();
@@ -224,7 +224,7 @@ export async function run(env: Env, io: Io): Promise<number> {
     await post(result, waited);
     if (waited) say("warning", `Sapper did not finish within timeout-minutes (${minutes}). The check keeps running, and its result appears in the Sapper console under Pull requests. Raise timeout-minutes to wait longer.`);
     line(`Sapper preflight: ${v.title}.${result.report ? ` ${result.report}` : ""}`);
-    if (v.failed) say("error", `Sapper confirmed a finding at or above ${failOn}. Open the sealed report: ${result.report}`);
+    if (v.failed) say("error", `Sapper confirmed a finding at or above fail-on (${failOn}). ${result.report ? `Open the sealed report: ${result.report}` : "Open the sealed report in the Sapper console."}`);
     return v.failed ? 1 : 0;
   } catch (err) {
     say("error", `Sapper preflight stopped: ${err instanceof Error ? err.message : String(err)}`);

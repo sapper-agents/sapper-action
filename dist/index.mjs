@@ -20312,7 +20312,7 @@ function toWei(text) {
   const decimals = UNITS[m[3]];
   const frac = m[2] ?? "";
   if (frac.length > decimals)
-    throw new ConfigError(`${text} has more decimals than ${m[3]} allows`);
+    throw new ConfigError(`${text} has more decimals than ${m[3]} allows.`);
   return (BigInt(m[1]) * 10n ** BigInt(decimals) + BigInt(frac.padEnd(decimals, "0") || "0")).toString();
 }
 var amounts = (v) => {
@@ -20374,7 +20374,7 @@ function target(v, at, names, out) {
 }
 function checkConfig(cfg, out) {
   if (!isObject(cfg)) {
-    out.push("expected a JSON object.");
+    out.push("the file must be a JSON object.");
     return false;
   }
   known(cfg, "", "Its", ["contracts", "setup", "rules", "watchTokens", "primary", "out", "chainId"], out);
@@ -20540,7 +20540,7 @@ function preflightBody(cfg, opts) {
       throw new ConfigError(`${opts.label}: rules points to ${rawRules}, outside the project. Keep the rules file inside it.`);
     const file = resolve(opts.root, rawRules);
     if (!existsSync(file))
-      throw new ConfigError(`${opts.label} points to a rules file at ${rawRules}, and there is none.`);
+      throw new ConfigError(`${opts.label} points to a rules file at ${rawRules}, which does not exist.`);
     [rulesLabel, base] = [rawRules, ""];
     rawRules = readJson(file, rawRules);
   }
@@ -21155,7 +21155,7 @@ class Sapper {
   }
   async sendApproval(key, tx, rpc2 = RPC[tx.chainId]) {
     if (!rpc2)
-      throw new Refused(`Give an RPC endpoint for chain ${tx.chainId} to send the Permit2 approval. Nothing was charged.`, 412);
+      throw new Refused(`Set rpc-url to an endpoint for chain ${tx.chainId} so the action can send the Permit2 approval. Nothing was charged.`, 412);
     const chain = defineChain2({ id: tx.chainId, name: `chain ${tx.chainId}`, nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [rpc2] } } });
     const transport = http(rpc2, { timeout: TIMEOUT_MS });
     try {
@@ -21265,12 +21265,12 @@ function authFromEnv(env) {
     return "Set token or payment-key, and leave the other empty.";
   if (token) {
     if (payWith && payWith !== "budget" && payWith !== "scan-time")
-      return "With a CI token, pay-with is budget or scan-time.";
+      return "With a CI token, pay-with must be budget or scan-time.";
     return { token, payWith: payWith === "scan-time" ? "scan-time" : "budget" };
   }
   if (key) {
     if (payWith && payWith !== "x402" && payWith !== "scan-time")
-      return "With a payment key, pay-with is x402 or scan-time.";
+      return "With a payment key, pay-with must be x402 or scan-time.";
     const valid = paymentKey(key);
     if (!valid)
       return "payment-key must be a wallet's private key: 64 hex characters, with or without 0x.";
@@ -21420,7 +21420,7 @@ ${steps}`, gh.runUrl || undefined);
       say("warning", `Sapper did not finish within timeout-minutes (${minutes}). The check keeps running, and its result appears in the Sapper console under Pull requests. Raise timeout-minutes to wait longer.`);
     line(`Sapper preflight: ${v.title}.${result.report ? ` ${result.report}` : ""}`);
     if (v.failed)
-      say("error", `Sapper confirmed a finding at or above ${failOn}. Open the sealed report: ${result.report}`);
+      say("error", `Sapper confirmed a finding at or above fail-on (${failOn}). ${result.report ? `Open the sealed report: ${result.report}` : "Open the sealed report in the Sapper console."}`);
     return v.failed ? 1 : 0;
   } catch (err) {
     say("error", `Sapper preflight stopped: ${err instanceof Error ? err.message : String(err)}`);
