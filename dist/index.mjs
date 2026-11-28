@@ -20957,6 +20957,9 @@ Challenge: ${nonce}`;
 
 // src/disclosure.ts
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+var DISCLOSURE_MESSAGE = `Sapper disclosure key
+
+Signing this message creates the key that opens your private Sapper findings. It does not authorize any transaction.`;
 function sealedBoxPublicKey(seed) {
   const secret = createHash("sha512").update(seed).digest().subarray(0, 32);
   const pkcs8 = Buffer.concat([Buffer.from("302e020100300506032b656e04220420", "hex"), secret]);
@@ -21093,7 +21096,9 @@ class Sapper {
     const { res, body: body2 } = await this.send("/disclosure/message");
     if (!res.ok || typeof body2.message !== "string")
       throw new Refused("Sapper did not send the message that derives the paying wallet's report key, so nothing was signed or paid. Run the check again, or set disclosure-key.", res.status);
-    const signature = await privateKeyToAccount(paymentKey).signMessage({ message: body2.message });
+    if (body2.message !== DISCLOSURE_MESSAGE)
+      throw new Refused("Sapper's disclosure message is not the one the Sapper console signs, so a report sealed with it might not open there. Nothing was signed or paid.", 502);
+    const signature = await privateKeyToAccount(paymentKey).signMessage({ message: DISCLOSURE_MESSAGE });
     return sealedBoxPublicKey(Buffer.from(keccak256(signature).slice(2), "hex"));
   }
   async start(request2, auth) {

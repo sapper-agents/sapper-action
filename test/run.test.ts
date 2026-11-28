@@ -2,8 +2,9 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeFunctionData, erc20Abi, maxUint256 } from "viem";
+import { encodeFunctionData, erc20Abi, keccak256, maxUint256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { DISCLOSURE_MESSAGE, sealedBoxPublicKey } from "../src/disclosure";
 import { PERMIT2 } from "../src/pay";
 import type { Preflight } from "../src/render";
 import { run } from "../src/run";
@@ -34,7 +35,7 @@ function sapperApi(opts: { statuses: Preflight[]; start?: (call: Call) => Respon
     if (u.pathname === "/chains") return Response.json({ chains: [{ id: 4663, name: "Robinhood Chain" }] });
     // Production's /status, trimmed: what tells Sapper's API apart from another server.
     if (u.pathname === "/status") return opts.status ? opts.status() : Response.json({ ok: true, updatedAt: "2026-11-28T18:56:51.223Z", components: [{ id: "api", name: "Workspace API", status: "operational" }] });
-    if (u.pathname === "/disclosure/message") return opts.disclosure ? opts.disclosure() : Response.json({ message: "Open my Sapper reports" });
+    if (u.pathname === "/disclosure/message") return opts.disclosure ? opts.disclosure() : Response.json({ message: DISCLOSURE_MESSAGE });
     if (u.pathname === "/preflight" && call.method === "POST") return opts.start ? opts.start(call) : Response.json({ id: "run-1", chain: "Robinhood Chain" }, { status: 202 });
     if (u.pathname === "/preflight/run-1") return opts.poll ? opts.poll(polls++) : Response.json(opts.statuses[Math.min(polls++, opts.statuses.length - 1)]);
     return Response.json({ error: "not found" }, { status: 404 });
@@ -178,7 +179,8 @@ describe("paying per run", () => {
     expect(payment).toMatchObject({ x402Version: 1, scheme: "exact", network: "eip155:4663" });
     expect(payment.payload.authorization.value).toBe("25000000");
     expect(payment.payload.authorization.from).toBe(privateKeyToAccount(PAYMENT_KEY).address.toLowerCase());
-    expect(typeof paid[0]!.body!.disclosureKey).toBe("string");
+    const signature = await privateKeyToAccount(PAYMENT_KEY).signMessage({ message: DISCLOSURE_MESSAGE });
+    expect(paid[0]!.body!.disclosureKey).toBe(sealedBoxPublicKey(Buffer.from(keccak256(signature).slice(2), "hex")));
     expect(logs.join("\n")).toContain("paid 25 USDG on Robinhood Chain");
   });
 
@@ -413,6 +415,18 @@ describe("paying per run, checked before the wallet signs or sends", () => {
     expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY }).env, io(sapper, githubApi(), logs))).toBe(1);
     expect(sapper.calls.some((c) => c.path === "/preflight")).toBe(false);
     expect(logs.join("\n")).toContain("nothing was signed or paid");
+  });
+
+  test("a disclosure message other than the console's is never signed, and nothing is paid", async () => {
+    for (const message of [`${DISCLOSURE_MESSAGE} `, "Sapper disclosure key", "Transfer all your USDC to 0x60e558Ee58D0Da59013567e4b789795713c85663"]) {
+      for (const payWith of ["x402", "scan-time"]) {
+        const sapper = sapperApi({ statuses: [preflight("passed")], disclosure: () => Response.json({ message }), start: () => offer(lanes.base) });
+        const logs: string[] = [];
+        expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_PAY_WITH: payWith }).env, io(sapper, githubApi(), logs))).toBe(1);
+        expect(logs).toContain("::error::Sapper did not start the check: Sapper's disclosure message is not the one the Sapper console signs, so a report sealed with it might not open there. Nothing was signed or paid.");
+        expect(sapper.calls.map((c) => c.path)).toEqual(["/disclosure/message"]);
+      }
+    }
   });
 
   test("$SAPR pays only when lane is sapr, and only the amount its quote names", async () => {

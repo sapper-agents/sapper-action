@@ -1,6 +1,6 @@
 import { BaseError, createPublicClient, createWalletClient, defineChain, getAddress, http, keccak256, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { sealedBoxPublicKey } from "./disclosure";
+import { DISCLOSURE_MESSAGE, sealedBoxPublicKey } from "./disclosure";
 import { chainIdOf, checkApproval, costOf, laneText, paymentHeaders, pickLane, preflightMessage, readOffer, signPayment, type Lane, type LaneKind } from "./pay";
 import { FINISHED, type Preflight } from "./render";
 
@@ -158,7 +158,9 @@ export class Sapper {
   async payerKey(paymentKey: Hex) {
     const { res, body } = await this.send("/disclosure/message");
     if (!res.ok || typeof body.message !== "string") throw new Refused("Sapper did not send the message that derives the paying wallet's report key, so nothing was signed or paid. Run the check again, or set disclosure-key.", res.status);
-    const signature = await privateKeyToAccount(paymentKey).signMessage({ message: body.message });
+    // A different message derives a key the console cannot open, so only the console's own is signed.
+    if (body.message !== DISCLOSURE_MESSAGE) throw new Refused("Sapper's disclosure message is not the one the Sapper console signs, so a report sealed with it might not open there. Nothing was signed or paid.", 502);
+    const signature = await privateKeyToAccount(paymentKey).signMessage({ message: DISCLOSURE_MESSAGE });
     return sealedBoxPublicKey(Buffer.from(keccak256(signature).slice(2), "hex"));
   }
 
