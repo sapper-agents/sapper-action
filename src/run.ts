@@ -112,10 +112,11 @@ export async function run(env: Env, io: Io): Promise<number> {
   if (typeof found === "string") return error(found);
   if (found) auth = found;
   else if (gh.fromFork) {
-    io.log(annotation("notice", "Sapper skipped this pull request: it comes from a fork, and GitHub does not pass secrets to workflows run for forks."));
+    const why = env.GITHUB_EVENT_NAME === "pull_request_target" ? "the workflow passed no token or payment-key for it" : "GitHub does not pass secrets to workflows run for forks";
+    io.log(annotation("notice", `Sapper skipped this pull request: it comes from a fork, and ${why}.`));
     return 0;
-  } else if (env.GITHUB_ACTOR === "dependabot[bot]") {
-    io.log(annotation("notice", "Sapper skipped this pull request: Dependabot opened it, and GitHub does not pass Actions secrets to workflows Dependabot starts."));
+  } else if (gh.author === "dependabot[bot]") {
+    io.log(annotation("notice", "Sapper skipped this pull request: Dependabot opened it, and GitHub does not pass Actions secrets to workflows run for Dependabot's pull requests."));
     return 0;
   } else return error("Set token (a CI token from the Sapper console) or payment-key (a wallet that pays per run).");
 

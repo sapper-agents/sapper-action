@@ -43,7 +43,7 @@ function sapperApi(opts: { statuses: Preflight[]; start?: (call: Call) => Respon
 const BOT = { login: "github-actions[bot]", type: "Bot" };
 
 // GitHub's REST API for one pull request: check runs and issue comments, posted as the workflow's bot.
-function githubApi(seed: { id: number; body: string; user: { login: string; type: string } }[] = []) {
+function githubApi(seed: { id: number; body: string; user: { login: string; type: string } }[] = [], opts: { editable?: boolean } = {}) {
   const calls: Call[] = [];
   const comments = [...seed];
   const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -59,6 +59,7 @@ function githubApi(seed: { id: number; body: string; user: { login: string; type
       return Response.json(comments.at(-1), { status: 201 });
     }
     const edit = /\/issues\/comments\/(\d+)$/.exec(u.pathname);
+    if (edit && opts.editable === false) return Response.json({ message: "Resource not accessible by personal access token" }, { status: 403 });
     if (edit) {
       comments.find((c) => c.id === Number(edit[1]))!.body = body.body;
       return Response.json({ id: Number(edit[1]) });
@@ -77,11 +78,11 @@ function outputs(file: string) {
   return found;
 }
 
-function workflow(env: Record<string, string> = {}, fork = false) {
+// A pull_request event for #42. `pr` replaces fields of the pull request, such as its head or its author.
+function workflow(env: Record<string, string> = {}, pr: Record<string, unknown> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "sapper-action-"));
   const event = join(dir, "event.json");
-  const head = fork ? "someone/rewards" : "acme/rewards";
-  writeFileSync(event, JSON.stringify({ pull_request: { number: 42, head: { sha: SHA, repo: { full_name: head } }, base: { repo: { full_name: "acme/rewards" } } } }));
+  writeFileSync(event, JSON.stringify({ pull_request: { number: 42, user: { login: "octocat", type: "User" }, head: { sha: SHA, repo: { full_name: "acme/rewards" } }, base: { repo: { full_name: "acme/rewards" } }, ...pr } }));
   const files = { summary: join(dir, "summary.md"), output: join(dir, "output.txt") };
   writeFileSync(files.summary, "");
   writeFileSync(files.output, "");
@@ -94,6 +95,8 @@ function workflow(env: Record<string, string> = {}, fork = false) {
     },
   };
 }
+
+const FORK = { head: { sha: SHA, repo: { full_name: "someone/rewards" } } };
 
 describe("a pull request check", () => {
   test("a confirmed Critical fails the job, and GitHub sees only counts and a link", async () => {
@@ -136,8 +139,8 @@ describe("a pull request check", () => {
   test("a pull request from a fork has no secrets and is skipped with a notice", async () => {
     const sapper = sapperApi({ statuses: [] });
     const logs: string[] = [];
-    expect(await run(workflow({}, true).env, { log: (l) => logs.push(l), sapperFetch: sapper.fetcher, githubFetch: githubApi().fetcher })).toBe(0);
-    expect(logs.join("\n")).toContain("::notice::Sapper skipped this pull request");
+    expect(await run(workflow({}, FORK).env, { log: (l) => logs.push(l), sapperFetch: sapper.fetcher, githubFetch: githubApi().fetcher })).toBe(0);
+    expect(logs).toEqual(["::notice::Sapper skipped this pull request: it comes from a fork, and GitHub does not pass secrets to workflows run for forks."]);
     expect(sapper.calls).toHaveLength(0);
   });
 
@@ -246,12 +249,16 @@ describe("inputs are checked before anything is sent", () => {
     expect(checkPatches(github)[0]!.conclusion).toBe("success");
   });
 
-  test("a Dependabot pull request has no secrets and is skipped with a notice", async () => {
+  test("a Dependabot pull request has no secrets and is skipped with a notice, whoever re-runs it", async () => {
     const sapper = sapperApi({ statuses: [] });
     const logs: string[] = [];
-    expect(await run(workflow({ GITHUB_ACTOR: "dependabot[bot]" }).env, io(sapper, githubApi(), logs))).toBe(0);
-    expect(logs.join("\n")).toContain("::notice::Sapper skipped this pull request: Dependabot opened it");
+    expect(await run(workflow({ GITHUB_ACTOR: "octocat" }, { user: { login: "dependabot[bot]", type: "Bot" } }).env, io(sapper, githubApi(), logs))).toBe(0);
+    expect(logs).toEqual(["::notice::Sapper skipped this pull request: Dependabot opened it, and GitHub does not pass Actions secrets to workflows run for Dependabot's pull requests."]);
     expect(sapper.calls).toHaveLength(0);
+
+    const pushedByBot: string[] = [];
+    expect(await run(workflow({ GITHUB_ACTOR: "dependabot[bot]" }).env, io(sapper, githubApi(), pushedByBot))).toBe(1);
+    expect(pushedByBot.join("\n")).toContain("Set token");
   });
 });
 
@@ -351,6 +358,15 @@ describe("what reaches GitHub", () => {
     await run(workflow({ SAPPER_TOKEN: "ci-token" }).env, io(sapperApi({ statuses: [preflight("passed")] }), github));
     expect(github.comments[0]!.body).toBe(quoted.body);
     expect(github.comments).toHaveLength(2);
+  });
+
+  test("a marker comment another token may not edit gets a new comment beside it", async () => {
+    const bot = { id: 1, body: "<!-- sapper-preflight -->\n\nold", user: BOT };
+    const github = githubApi([bot], { editable: false });
+    const logs: string[] = [];
+    expect(await run(workflow({ SAPPER_TOKEN: "ci-token", GITHUB_TOKEN: "ghp_personal" }).env, io(sapperApi({ statuses: [preflight("passed")] }), github, logs))).toBe(0);
+    expect(github.comments.map((c) => c.body.split("\n")[2])).toEqual(["old", "**Sapper preflight · No confirmed findings**"]);
+    expect(logs.join("\n")).not.toContain("::warning::");
   });
 
   test("before pull request checks open, the comment says so and links the status page", async () => {
@@ -465,5 +481,23 @@ describe("paying per run, checked before the wallet signs or sends", () => {
     expect(shown).not.toContain("rpc-secret");
     expect(shown).not.toContain("127.0.0.1");
     expect(shown).not.toContain(privateKeyToAccount(PAYMENT_KEY).address);
+  });
+});
+
+describe("pull requests from forks", () => {
+  const skipped = async (env: Record<string, string>, pr: Record<string, unknown>) => {
+    const sapper = sapperApi({ statuses: [] });
+    const logs: string[] = [];
+    expect(await run(workflow(env, pr).env, io(sapper, githubApi(), logs))).toBe(0);
+    expect(sapper.calls).toHaveLength(0);
+    return logs;
+  };
+
+  test("under pull_request_target the notice does not claim GitHub withheld the secret", async () => {
+    expect(await skipped({ GITHUB_EVENT_NAME: "pull_request_target" }, FORK)).toEqual(["::notice::Sapper skipped this pull request: it comes from a fork, and the workflow passed no token or payment-key for it."]);
+  });
+
+  test("a fork that was deleted is skipped like any fork", async () => {
+    expect(await skipped({ GITHUB_EVENT_NAME: "pull_request" }, { head: { sha: SHA, repo: null } })).toEqual(["::notice::Sapper skipped this pull request: it comes from a fork, and GitHub does not pass secrets to workflows run for forks."]);
   });
 });

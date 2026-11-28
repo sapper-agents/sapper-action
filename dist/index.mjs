@@ -20722,6 +20722,13 @@ function refusal(message, sha, title = "Not started") {
 }
 
 // src/github.ts
+class GitHubError extends Error {
+  status;
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
 function fromEnv(env, token) {
   const event = env.GITHUB_EVENT_PATH && existsSync2(env.GITHUB_EVENT_PATH) ? JSON.parse(readFileSync2(env.GITHUB_EVENT_PATH, "utf8")) : {};
   const pr = event.pull_request;
@@ -20731,7 +20738,8 @@ function fromEnv(env, token) {
     token,
     sha: pr?.head?.sha ?? env.GITHUB_SHA ?? "",
     pullRequest: typeof pr?.number === "number" ? pr.number : null,
-    fromFork: Boolean(pr && pr.head?.repo?.full_name && pr.head.repo.full_name !== pr.base?.repo?.full_name),
+    author: typeof pr?.user?.login === "string" ? pr.user.login : "",
+    fromFork: Boolean(pr && (pr.head?.repo === null || pr.head?.repo?.full_name && pr.head.repo.full_name !== pr.base?.repo?.full_name)),
     runUrl: env.GITHUB_SERVER_URL && env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}` : "",
     ref: env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME || ""
   };
@@ -20753,7 +20761,7 @@ class Publisher {
       body: body2 === undefined ? undefined : JSON.stringify(body2)
     });
     if (!res.ok)
-      throw new Error(`${method} ${path}: ${res.status} ${(await res.text()).slice(0, 200)}`);
+      throw new GitHubError(`${method} ${path}: ${res.status} ${(await res.text()).slice(0, 200)}`, res.status);
     return res.status === 204 ? null : res.json();
   }
   async attempt(what, run) {
@@ -20782,16 +20790,28 @@ class Publisher {
     if (pr === null)
       return Promise.resolve(null);
     return this.attempt("write the pull request comment (the workflow needs `pull-requests: write`)", async () => {
-      for (let page = 1;page <= 20; page++) {
-        const comments = await this.call("GET", `/repos/${this.gh.repository}/issues/${pr}/comments?per_page=100&page=${page}`);
-        const mine = comments.find((c) => c.body?.startsWith(MARKER) && c.user?.login === "github-actions[bot]" && c.user.type === "Bot");
-        if (mine)
-          return this.call("PATCH", `/repos/${this.gh.repository}/issues/comments/${mine.id}`, { body: body2 });
-        if (comments.length < 100)
-          break;
+      const mine = await this.botComment(pr);
+      if (mine !== null) {
+        try {
+          return await this.call("PATCH", `/repos/${this.gh.repository}/issues/comments/${mine}`, { body: body2 });
+        } catch (err) {
+          if (!(err instanceof GitHubError && (err.status === 403 || err.status === 404)))
+            throw err;
+        }
       }
       return this.call("POST", `/repos/${this.gh.repository}/issues/${pr}/comments`, { body: body2 });
     });
+  }
+  async botComment(pr) {
+    for (let page = 1;page <= 20; page++) {
+      const comments = await this.call("GET", `/repos/${this.gh.repository}/issues/${pr}/comments?per_page=100&page=${page}`);
+      const mine = comments.find((c) => c.body?.startsWith(MARKER) && c.user?.login === "github-actions[bot]" && c.user.type === "Bot");
+      if (mine)
+        return mine.id;
+      if (comments.length < 100)
+        break;
+    }
+    return null;
   }
 }
 
@@ -21227,10 +21247,11 @@ async function run(env, io) {
   if (found)
     auth = found;
   else if (gh.fromFork) {
-    io.log(annotation("notice", "Sapper skipped this pull request: it comes from a fork, and GitHub does not pass secrets to workflows run for forks."));
+    const why = env.GITHUB_EVENT_NAME === "pull_request_target" ? "the workflow passed no token or payment-key for it" : "GitHub does not pass secrets to workflows run for forks";
+    io.log(annotation("notice", `Sapper skipped this pull request: it comes from a fork, and ${why}.`));
     return 0;
-  } else if (env.GITHUB_ACTOR === "dependabot[bot]") {
-    io.log(annotation("notice", "Sapper skipped this pull request: Dependabot opened it, and GitHub does not pass Actions secrets to workflows Dependabot starts."));
+  } else if (gh.author === "dependabot[bot]") {
+    io.log(annotation("notice", "Sapper skipped this pull request: Dependabot opened it, and GitHub does not pass Actions secrets to workflows run for Dependabot's pull requests."));
     return 0;
   } else
     return error("Set token (a CI token from the Sapper console) or payment-key (a wallet that pays per run).");

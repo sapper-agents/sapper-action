@@ -103,7 +103,9 @@ The [example project](example) holds a vault with a seeded bug, its `sapper.json
 | `foundry-version` | `stable` | Foundry version for `forge build`. |
 | `skip-build` | `false` | Set when an earlier step already built the project. |
 | `api-url` | `https://api.sapperagents.com` | Sapper API. |
-| `github-token` | `${{ github.token }}` | Token for the check run and the comment. Needs `checks: write` and `pull-requests: write`. The comment is edited in place only when this is the workflow's own token; with another token each run posts a new one. |
+| `github-token` | `${{ github.token }}` | Token for the check run and the comment. Needs `checks: write` and `pull-requests: write`. |
+
+The comment edited in place is the one the workflow's own token posted, as `github-actions[bot]`. With another `github-token`, a run edits that comment if the token is allowed to, and otherwise posts a new one.
 
 ## Outputs
 
@@ -148,7 +150,7 @@ Once $SAPR launches on Elysium, holding it accrues scan time, and a pull request
 
 The action only compiles. Your contracts execute on Sapper's private fork, never on the runner and never on a live network. The source and bytecode you send are held encrypted while the scan runs and deleted when it ends; a confirmed finding keeps its sealed reproduction.
 
-Pull requests from forks, and those Dependabot opens, receive no Actions secrets, so the action skips them with a notice.
+Under `pull_request`, pull requests from forks and those Dependabot opens receive no Actions secrets. When no token or payment key reaches the action for one of them, it skips the pull request with a notice and the job passes.
 
 A pass means the Breaker broke none of your rules on this fork within its step and compute limits. It does not replace an audit.
 
