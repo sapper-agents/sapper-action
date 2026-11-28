@@ -1,7 +1,7 @@
 import { BaseError, createPublicClient, createWalletClient, decodeFunctionData, defineChain, encodeFunctionData, erc20Abi, getAddress, http, isAddress, keccak256, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { sealedBoxPublicKey } from "./disclosure";
-import { chainIdOf, costOf, kindOf, laneText, paymentHeaders, PERMIT2, pickLane, preflightMessage, readOffer, signPayment, type Lane, type LaneKind } from "./pay";
+import { chainIdOf, costOf, laneText, paymentHeaders, PERMIT2, pickLane, preflightMessage, readOffer, signPayment, type Lane, type LaneKind } from "./pay";
 import { FINISHED, type Preflight } from "./render";
 
 type Fetch = typeof fetch;
@@ -188,8 +188,7 @@ export class Sapper {
       const offer = readOffer(quote.res.headers.get("payment-required"), quote.body);
       let lane: Lane;
       try {
-        // $SAPR moves with its market, so a run pays in it only when the workflow asks for the sapr lane.
-        lane = pickLane(auth.lane ? offer : { ...offer, accepts: offer.accepts.filter((l) => kindOf(l) !== "sapr") }, auth.lane);
+        lane = pickLane(offer, auth.lane);
       } catch (err) {
         throw new Refused((err as Error).message, 402);
       }

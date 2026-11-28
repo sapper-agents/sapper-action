@@ -381,7 +381,7 @@ describe("paying per run, checked before the wallet signs or sends", () => {
   const ELYSIUM_USDC = "0xb88339CB7199b77E23DB6E890353E22632Ba630f";
   const lanes = {
     elysium: { scheme: "exact", network: "eip155:99901", amount: "25000000", asset: ELYSIUM_USDC, payTo: PAY_TO, maxTimeoutSeconds: 300, extra: { assetTransferMethod: "permit2", name: "USD Coin", version: "2" } },
-    sapr: { scheme: "exact", network: "eip155:99901", amount: "5387566980000000000000000", asset: "0x1111111111111111111111111111111111111111", payTo: PAY_TO, maxTimeoutSeconds: 300, extra: { assetTransferMethod: "permit2", quote: { id: "q-1", charged: "20000000", decimals: 18 } } },
+    sapr: { scheme: "exact", network: "eip155:99901", amount: "5387566980000000000000000", asset: "0x1111111111111111111111111111111111111111", payTo: PAY_TO, maxTimeoutSeconds: 300, extra: { assetTransferMethod: "permit2", quote: { id: "q-1", charged: "20000000", amount: "5387566980000000000000000", decimals: 18 } } },
     base: { scheme: "exact", network: "eip155:8453", amount: "25000000", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: PAY_TO, maxTimeoutSeconds: 600, extra: { name: "USD Coin", version: "2" } },
   };
   const offer = (...accepts: object[]) => new Response(JSON.stringify({ error: "Payment required." }), { status: 402, headers: { "payment-required": btoa(JSON.stringify({ x402Version: 2, accepts })) } });
@@ -414,15 +414,44 @@ describe("paying per run, checked before the wallet signs or sends", () => {
     expect(logs.join("\n")).toContain("nothing was signed or paid");
   });
 
-  test("$SAPR pays only when lane is sapr", async () => {
-    const pay = () => sapperApi({ statuses: [preflight("passed")], start: (call) => (call.headers["payment-signature"] ? Response.json({ id: "run-1" }, { status: 202 }) : offer(lanes.sapr, lanes.base)) });
-    const auto = pay();
+  test("$SAPR pays only when lane is sapr, and only the amount its quote names", async () => {
+    const pay = (...accepts: object[]) => sapperApi({ statuses: [preflight("passed")], start: (call) => (call.headers["payment-signature"] ? Response.json({ id: "run-1" }, { status: 202 }) : offer(...accepts)) });
+    const auto = pay(lanes.sapr, lanes.base);
     expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY }).env, io(auto, githubApi()))).toBe(0);
     expect(paidWith(auto.calls.find((c) => c.headers["payment-signature"])!).network).toBe("eip155:8453");
 
-    const sapr = pay();
+    const sapr = pay(lanes.sapr, lanes.base);
     expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_LANE: "sapr" }).env, io(sapr, githubApi()))).toBe(0);
     expect(paidWith(sapr.calls.find((c) => c.headers["payment-signature"])!).extra.quote.id).toBe("q-1");
+
+    const refusals: [Record<string, string>, object, string][] = [
+      [{}, lanes.sapr, "Sapper offers only $SAPR right now, which pays only when you choose the sapr lane."],
+      [{ SAPPER_LANE: "sapr" }, { ...lanes.sapr, amount: "6000000000000000000000000" }, "Sapper's $SAPR quote names a different amount than its lane asks for."],
+    ];
+    for (const [env, lane, message] of refusals) {
+      const refused = pay(lane);
+      const logs: string[] = [];
+      expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, ...env }).env, io(refused, githubApi(), logs))).toBe(1);
+      expect(logs).toContain(`::error::Sapper did not start the check: ${message}`);
+      expect(refused.calls.some((c) => c.headers["payment-signature"])).toBe(false);
+    }
+  });
+
+  test("a signed payment stays valid for 15 minutes at most, whatever the lane asks", async () => {
+    const day = { maxTimeoutSeconds: 86_400 };
+    const home = () => Response.json({ x402Version: 1, accepts: [{ scheme: "exact", network: "eip155:4663", maxAmountRequired: "25000000", asset: USDG, payTo: PAY_TO, ...day, extra: { name: "Global Dollar", version: "1" } }] }, { status: 402 });
+    const offers = { base: () => offer({ ...lanes.base, ...day }), elysium: () => offer({ ...lanes.elysium, ...day }), sapr: () => offer({ ...lanes.sapr, ...day }), home };
+    for (const [lane, quote] of Object.entries(offers)) {
+      const signed = (call: Call) => call.headers["payment-signature"] ?? call.headers["x-payment"];
+      const sapper = sapperApi({ statuses: [preflight("passed")], start: (call) => (signed(call) ? Response.json({ id: "run-1" }, { status: 202 }) : quote()) });
+      const before = Math.floor(Date.now() / 1000);
+      expect(await run(workflow({ SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_LANE: lane }).env, io(sapper, githubApi()))).toBe(0);
+      const after = Math.floor(Date.now() / 1000);
+      const { payload } = JSON.parse(atob(signed(sapper.calls.find(signed)!)!));
+      const until = Number(payload.authorization?.validBefore ?? payload.permit2Authorization.deadline);
+      expect(until).toBeGreaterThanOrEqual(before + 900);
+      expect(until).toBeLessThanOrEqual(after + 900);
+    }
   });
 
   test("an approval needed and not sent asks for action and fails the job", async () => {

@@ -20825,6 +20825,7 @@ class Publisher {
 var PERMIT2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
 var X402_PERMIT2_PROXY = "0x402085c248EeA27D92E8b30b2C58ed07f9E20001";
 var BASE = "eip155:8453";
+var MAX_WINDOW_SECONDS = 900;
 var LANE_KINDS = ["base", "elysium", "sapr", "home"];
 var toBase64 = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 var fromBase64 = (b64) => new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
@@ -20872,17 +20873,21 @@ function readOffer(header, body2) {
 }
 function pickLane(offer, wanted) {
   const signable = offer.accepts.filter((l) => kindOf(l));
-  const lane = wanted ? signable.find((l) => kindOf(l) === wanted) : signable[0];
+  const lane = wanted ? signable.find((l) => kindOf(l) === wanted) : signable.find((l) => kindOf(l) !== "sapr");
+  if (lane && kindOf(lane) === "sapr" && quoteOf(lane).amount !== lane.amount)
+    throw new RangeError("Sapper's $SAPR quote names a different amount than its lane asks for.");
   if (lane)
     return lane;
   const have = signable.map(kindOf).join(", ") || "none";
+  if (!wanted && have === "sapr")
+    throw new RangeError("Sapper offers only $SAPR right now, which pays only when you choose the sapr lane.");
   throw new RangeError(wanted ? `Sapper does not offer the ${wanted} lane right now. Lanes a payment key can pay: ${have}.` : "Sapper offered no lane a payment key can pay. A CI token runs on your monthly compute budget or your scan time.");
 }
 var costOf = (lane) => BigInt(quoteOf(lane)?.charged ?? lane.amount);
 var SYMBOLS = { "Global Dollar": "USDG", "USD Coin": "USDC", USDC: "USDC" };
 var units = (amount, decimals) => {
   const whole = amount / 10n ** BigInt(decimals);
-  const frac = (amount % 10n ** BigInt(decimals)).toString().padStart(decimals, "0").replace(/0+$/, "").slice(0, 6);
+  const frac = (amount % 10n ** BigInt(decimals)).toString().padStart(decimals, "0").slice(0, 6).replace(/0+$/, "");
   return `${whole.toLocaleString("en-US")}${frac ? `.${frac}` : ""}`;
 };
 function laneText(lane, chainName) {
@@ -20897,8 +20902,9 @@ async function signPayment(account, lane, resource, now = Math.floor(Date.now() 
   const chainId = chainIdOf(lane);
   const base = { x402Version: 2, ...resource ? { resource } : {}, accepted: lane };
   const kind = kindOf(lane);
+  const window = (fallback2) => Math.min(lane.maxTimeoutSeconds ?? fallback2, MAX_WINDOW_SECONDS);
   if (kind === "base" || kind === "home") {
-    const authorization = { from: account.address.toLowerCase(), to: lane.payTo.toLowerCase(), value: lane.amount, validAfter: String(now - 60), validBefore: String(now + (lane.maxTimeoutSeconds ?? 600)), nonce: toHex(crypto.getRandomValues(new Uint8Array(32))) };
+    const authorization = { from: account.address.toLowerCase(), to: lane.payTo.toLowerCase(), value: lane.amount, validAfter: String(now - 60), validBefore: String(now + window(600)), nonce: toHex(crypto.getRandomValues(new Uint8Array(32))) };
     const signature2 = await account.signTypedData({
       domain: { name: String(lane.extra?.name), version: String(lane.extra?.version), chainId, verifyingContract: getAddress(lane.asset) },
       types: eip3009Types,
@@ -20913,7 +20919,7 @@ async function signPayment(account, lane, resource, now = Math.floor(Date.now() 
     permitted: { token: getAddress(lane.asset), amount: lane.amount },
     spender: X402_PERMIT2_PROXY,
     nonce,
-    deadline: String(now + (lane.maxTimeoutSeconds ?? 300)),
+    deadline: String(now + window(300)),
     witness: { to: getAddress(lane.payTo), validAfter: "0" }
   };
   const signature = await account.signTypedData({
@@ -21117,7 +21123,7 @@ class Sapper {
       const offer = readOffer(quote.res.headers.get("payment-required"), quote.body);
       let lane;
       try {
-        lane = pickLane(auth.lane ? offer : { ...offer, accepts: offer.accepts.filter((l) => kindOf(l) !== "sapr") }, auth.lane);
+        lane = pickLane(offer, auth.lane);
       } catch (err) {
         throw new Refused(err.message, 402);
       }
