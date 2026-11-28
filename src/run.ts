@@ -18,7 +18,6 @@ const UNFINISHED = "Sapper could not finish this check, so nothing is confirmed 
 // Escaped as @actions/core escapes command data, so text from a reply cannot end the line and start a command.
 export const annotation = (kind: "error" | "warning" | "notice", message: string) => `::${kind}::${message.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")}`;
 
-// true or false in any case, around any whitespace; empty takes the default.
 function flag(env: Env, name: string, input: string, fallback: boolean) {
   const v = (env[name] ?? "").trim().toLowerCase();
   if (!v) return fallback;
@@ -34,7 +33,7 @@ function units(amount: string) {
   }
 }
 
-// Trimmed and 0x-prefixed, or null. The curve is checked here because viem's own error repeats the key.
+// 0x-prefixed, or null. A key off the curve is caught here because viem's error for it repeats the key.
 function paymentKey(raw: string) {
   const key = (raw.startsWith("0x") ? raw : `0x${raw}`) as Hex;
   if (!/^0x[0-9a-fA-F]{64}$/.test(key)) return null;
@@ -92,7 +91,7 @@ export function authFromEnv(env: Env): Auth | string | null {
   return null;
 }
 
-// Inputs that shape only a payment per run, by the variable action.yml passes each one in.
+// Inputs that apply only when paying per run, keyed to the variables action.yml passes them in.
 const PAYMENT_ONLY = { "disclosure-key": "SAPPER_DISCLOSURE_KEY", "max-price": "SAPPER_MAX_PRICE", lane: "SAPPER_LANE", "rpc-url": "SAPPER_RPC_URL" };
 
 function paymentOnly(env: Env) {

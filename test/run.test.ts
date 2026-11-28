@@ -480,7 +480,7 @@ const everything = (w: ReturnType<typeof workflow>, github: ReturnType<typeof gi
   [readFileSync(w.files.summary, "utf8"), readFileSync(w.files.output, "utf8"), ...github.comments.map((c) => c.body), JSON.stringify(checkPatches(github)), ...logs].join("\n");
 
 describe("a check that runs out of time", () => {
-  // The cold run's stand-in API: a start that carries only an id, then polls that never finish and carry no findings.
+  // A stand-in API whose start carries only an id and whose polls never finish or carry findings.
   for (const reply of [{ status: "running" }, { id: "run-1", status: "scanning" }]) {
     test(`ends incomplete, neutral and passing when the last reply is ${JSON.stringify(reply)}`, async () => {
       const sapper = sapperApi({ statuses: [reply as unknown as Preflight], start: () => Response.json({ id: "run-1" }, { status: 202 }) });

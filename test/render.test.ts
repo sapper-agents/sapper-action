@@ -88,7 +88,7 @@ describe("the report link", () => {
 });
 
 describe("a reply with fields missing", () => {
-  // What the cold run's stand-in API answered: a status and counts, nothing else.
+  // A stand-in API that answers with a status and counts, nothing else.
   const bare = { id: "pf_1", status: "passed", findings: { Critical: 0, High: 0, Medium: 0, Low: 0 } } as unknown as Preflight;
 
   test("renders without NaN or empty values, leaving out what it does not know", () => {
