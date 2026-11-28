@@ -151,7 +151,7 @@ Unless `disclosure-key` names another key, the report is sealed to the paying wa
 
 ## Paying with scan time
 
-Once $SAPR launches on Elysium, holding it accrues scan time, and a pull request check can spend it. With a CI token, `pay-with: scan-time` spends the workspace's scan time. With a payment key, the wallet signs a one-time message for the run and its own scan time pays; no transfer is made.
+Holding $SAPR accrues scan time, and a pull request check can spend it. With a CI token, `pay-with: scan-time` spends the workspace's scan time. With a payment key, the wallet signs a one-time message for the run and its own scan time pays; no transfer is made.
 
 ```yaml
       - uses: sapper-agents/sapper-action@v0.2.0
