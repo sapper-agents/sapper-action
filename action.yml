@@ -34,7 +34,7 @@ inputs:
     description: Public key to seal the report to when paying per run. Defaults to the key the paying wallet opens in the Sapper console.
     required: false
   config:
-    description: Path to sapper.json, relative to working-directory.
+    description: Path to sapper.json inside working-directory.
     default: sapper.json
   working-directory:
     description: The Foundry project to build and check.

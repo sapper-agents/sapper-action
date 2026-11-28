@@ -51,15 +51,17 @@ A CI token runs on the monthly compute budget that comes with a contract Sapper 
 
 | Field | Meaning |
 |---|---|
-| `contracts` | Contracts to deploy, in order. `name` is the contract name in your build output; add `path` (for example `src/Vault.sol`) when two files define the same name. `args` are constructor arguments; `value` is ETH sent to the constructor. |
+| `contracts` | Contracts to deploy, in order. `name` is the contract name in your build output; add `path`, the source file's full path such as `src/v2/Vault.sol`, when two files define the same name. `args` are constructor arguments; `value` is ETH sent to the constructor. |
 | `setup` | Calls the deployer makes after every contract exists, such as `initialize` or funding. Leave out `fn` to send plain ETH. |
 | `rules` | A rules file, or the rules inline. Same format as registering a contract in the console. |
 | `watchTokens` | Tokens whose balance Sapper also watches on the attacking account. |
-| `primary` | The contract the report is about. Defaults to the first one. |
+| `primary` | The name of the contract the report is about, one of `contracts`. Defaults to the first one. |
 | `chainId` | The chain the contracts deploy onto: Sapper's home chain by default, or another chain it watches. The `chain-id` input overrides it. |
 | `out` | Foundry's build directory, if it is not `out`. |
 
-`$RewardsVault` stands for that contract's address on the fork and `$deployer` for the fresh account that deployed it. Amounts may be written as `10 ether` or `5 gwei` anywhere a number goes.
+`$RewardsVault` stands for that contract's address on the fork and `$deployer` for the fresh account that deployed it. Amounts may be written as `10 ether` or `5 gwei` anywhere a number goes, or as a whole number of wei.
+
+Before anything is sent, the action checks `sapper.json` and its rules against your build, down to each `fn` and the arguments it takes, and names the file and field of every problem.
 
 A rule compares two values, each a view call or a constant:
 
@@ -93,7 +95,7 @@ The [example project](example) holds a vault with a seeded bug, its `sapper.json
 | `rpc-url` | the chain's public RPC | Endpoint for that approval. Pass it from a secret: a provider's URL usually carries your key. |
 | `chain-id` | Sapper's home chain | The chain the contracts deploy onto. Another chain must be one Sapper watches. |
 | `disclosure-key` | | Public key to seal a paid run's report to. Defaults to the key the paying wallet opens in the console. |
-| `config` | `sapper.json` | Path to the config, relative to `working-directory`. |
+| `config` | `sapper.json` | Path to the config inside `working-directory`. |
 | `working-directory` | `.` | The Foundry project. |
 | `fail-on` | `high` | Fail the job on a confirmed finding at this severity or higher: `critical`, `high`, `medium`, `low` or `never`. |
 | `comment` | `true` | Post the pull request comment. |
