@@ -9,7 +9,7 @@ Last synced from monorepo commit `a092cbedc4a13ddfdff8726decb09cdaddfa164f`.
 | Here | Monorepo |
 |---|---|
 | `action.yml`, `src/`, `dist/`, `example/` | the same paths under `integrations/github-action/` |
-| `package.json`, `README.md`, `tsconfig.json` | the same files, with this repository's metadata, test setup and availability note added |
+| `package.json`, `README.md`, `tsconfig.json` | the same files, with this repository's metadata and test setup, and the README's Development and License sections |
 | `src/pay.ts` | the same code. This copy is sapper-sdk's `agents/typescript/client/src/pay.ts` byte for byte, so its comments name public paths where the monorepo copy names monorepo paths |
 | `bun.lock`, `.gitignore`, `test/`, `LICENSE`, `MAINTAINERS.md`, `.github/` | kept here |
 
