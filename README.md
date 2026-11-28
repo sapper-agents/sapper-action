@@ -2,7 +2,7 @@
 
 Sapper attacks the contracts in every pull request before they ship.
 
-**Availability.** Pull request checks open with Sapper's Elysium release. Until then a run ends with "Sapper did not start the check: Pull request checks are not open yet." [sapperagents.com/status](https://sapperagents.com/status) shows what is running today.
+**Availability.** Pull request checks open with Sapper's Elysium release, which brings Sapper to Elysium (chain 99901). Today Sapper runs on Robinhood Chain (chain 4663). Until checks open, a run posts a short note saying so, its check is neutral and the job passes; leave the check out of your required status checks until then. [sapperagents.com/status](https://sapperagents.com/status) shows what is running today.
 
 The action builds your Foundry project and sends the compiled contracts to Sapper. Sapper deploys them from a fresh account on a private fork of its home chain (or another chain it watches, with `chain-id`), and its Breaker tries to break the rules you declare or move value to an outside account. A staked Checker replays anything it finds from scratch before your pull request hears about it.
 

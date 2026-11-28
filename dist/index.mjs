@@ -20957,6 +20957,15 @@ class Refused extends Error {
   }
 }
 
+class NotOpen extends Refused {
+  constructor() {
+    super(NOT_OPEN, 404);
+  }
+}
+
+class Unreachable extends Error {
+}
+
 class NeedsApproval extends Refused {
   approve;
   constructor(message, approve2) {
@@ -20967,7 +20976,8 @@ class NeedsApproval extends Refused {
 var RPC = { 99901: "https://rpc.elysium.kinetiq.xyz" };
 var KNOWN = { 8453: "Base", 99901: "Elysium", 4663: "Robinhood Chain" };
 var TIMEOUT_MS = 30000;
-var NOT_OPEN = "Pull request checks are not open yet. They open with Sapper's Elysium release; https://sapperagents.com/status shows what runs today.";
+var NOT_OPEN = "Pull request checks are not open yet, so nothing ran. They open with Sapper's Elysium release; https://sapperagents.com/status shows what runs today.";
+var STATUS_PAGE = "https://sapperagents.com/status";
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function permit2Approval(lane, tx) {
   const refuse = () => new Refused("Sapper asked for an approval other than the lane's token approving Permit2, so nothing was sent or charged.", 412);
@@ -20995,6 +21005,19 @@ function dollarUnits(amount) {
     throw new RangeError(`max-price must be an amount in US dollars such as 25, got ${amount}`);
   return BigInt(m[1]) * 1000000n + BigInt((m[2] ?? "").padEnd(6, "0"));
 }
+var isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var said = (body2) => typeof body2.error === "string" && body2.error || typeof body2.message === "string" && body2.message || "";
+function unreachable(err, api) {
+  const host = URL.parse(api)?.host || api;
+  const code2 = err?.cause?.code;
+  if (err instanceof Error && err.name === "TimeoutError")
+    return `Sapper at ${host} did not answer within ${TIMEOUT_MS / 1000} seconds. Run the check again; ${STATUS_PAGE} shows whether Sapper is running.`;
+  if (code2 === "ENOTFOUND" || code2 === "EAI_AGAIN")
+    return `Could not reach Sapper: ${host} does not resolve. Check api-url.`;
+  if (code2 === "ECONNREFUSED")
+    return `Could not reach Sapper: ${host} refused the connection. Check api-url.`;
+  return `Could not reach Sapper at ${host}. Check api-url, then run the check again.`;
+}
 
 class Sapper {
   api;
@@ -21007,17 +21030,47 @@ class Sapper {
     this.agent = agent;
   }
   async send(path, init = {}) {
-    const res = await this.fetcher(`${this.api.replace(/\/$/, "")}${path}`, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS), headers: { "content-type": "application/json", "user-agent": this.agent, ...init.headers ?? {} } });
-    const body2 = await res.json().catch(() => ({}));
-    return { res, body: body2 };
+    let res;
+    try {
+      res = await this.fetcher(`${this.api.replace(/\/$/, "")}${path}`, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS), headers: { "content-type": "application/json", "user-agent": this.agent, ...init.headers ?? {} } });
+    } catch (err) {
+      throw new Unreachable(unreachable(err, this.api));
+    }
+    const parsed = await res.json().catch(() => null);
+    return { res, body: isObject2(parsed) ? parsed : {}, json: isObject2(parsed) };
   }
-  refused(res, body2) {
-    throw new Refused(String(body2.error ?? `Sapper answered ${res.status}.`), res.status);
+  refused({ res, body: body2, json }, token = false) {
+    const s = res.status;
+    const text = said(body2);
+    if (s >= 200 && s < 300)
+      return new Refused(`Sapper sent an unexpected reply (HTTP ${s}). Check that api-url is Sapper's API.`, s);
+    if (token && (s === 401 || s === 403 && !text))
+      return new Refused(`${text || "Sapper refused the CI token."} Check the secret passed as token: it must hold a CI token from the Sapper console that has not been revoked.`, s);
+    if (s === 429)
+      return new Refused(text || "Sapper is limiting this account: too many checks are running, or this month's compute budget is used up. Run the check again later, or check the budget in the Sapper console.", s);
+    if (s >= 500 || !json)
+      return new Refused(`Sapper is unavailable (HTTP ${s}). Run the check again; ${STATUS_PAGE} shows whether Sapper is running.`, s);
+    return new Refused(text || `Sapper refused the request (HTTP ${s}).`, s);
   }
-  notStarted(res, body2) {
-    if (res.status === 404)
-      throw new Refused(NOT_OPEN, 404);
-    this.refused(res, body2);
+  async notStarted(reply, token = false) {
+    if (reply.res.status !== 404 || said(reply.body))
+      return this.refused(reply, token);
+    if (await this.answersLikeSapper())
+      return new NotOpen;
+    return new Refused(`${this.api} does not answer like Sapper's API: it has no /preflight, and its /status is not Sapper's. Check api-url.`, 404);
+  }
+  async answersLikeSapper() {
+    try {
+      const { body: body2 } = await this.send("/status");
+      return typeof body2.ok === "boolean" && Array.isArray(body2.components);
+    } catch {
+      return false;
+    }
+  }
+  started(body2) {
+    if (typeof body2.id !== "string" || !/^[\w-]{1,128}$/.test(body2.id))
+      throw new Error("Sapper accepted the check but sent no run id the action can follow. Its result appears in the Sapper console under Pull requests.");
+    return { id: body2.id, ...typeof body2.chain === "string" && body2.chain ? { chain: body2.chain } : {} };
   }
   async namer() {
     if (!this.names) {
@@ -21038,10 +21091,10 @@ class Sapper {
   async start(request2, auth) {
     if ("token" in auth) {
       const inScans = auth.payWith === "scan-time";
-      const { res, body: body2 } = await this.send("/preflight", { method: "POST", headers: { authorization: `Bearer ${auth.token}`, ...inScans ? { "sapper-payment": "scan-time" } : {} }, body: JSON.stringify(request2) });
+      const { res, body: body2, json } = await this.send("/preflight", { method: "POST", headers: { authorization: `Bearer ${auth.token}`, ...inScans ? { "sapper-payment": "scan-time" } : {} }, body: JSON.stringify(request2) });
       if (res.status !== 202)
-        this.notStarted(res, body2);
-      return { id: String(body2.id), chain: String(body2.chain ?? ""), ...inScans ? { paid: "with your workspace's scan time" } : {} };
+        throw await this.notStarted({ res, body: body2, json }, true);
+      return { ...this.started(body2), ...inScans ? { paid: "with your workspace's scan time" } : {} };
     }
     const account = privateKeyToAccount(auth.paymentKey);
     const disclosureKey = auth.disclosureKey ?? await this.payerKey(auth.paymentKey);
@@ -21052,7 +21105,7 @@ class Sapper {
     let quote = await this.send("/preflight", { method: "POST", body: payload });
     for (let attempt = 0;; attempt++) {
       if (quote.res.status !== 402)
-        this.notStarted(quote.res, quote.body);
+        throw await this.notStarted(quote);
       const offer = readOffer(quote.res.headers.get("payment-required"), quote.body);
       let lane;
       try {
@@ -21077,20 +21130,20 @@ class Sapper {
         continue;
       }
       if (paid.res.status !== 202)
-        this.notStarted(paid.res, paid.body);
-      return { id: String(paid.body.id), chain: String(paid.body.chain ?? ""), paid: laneText(lane, name) };
+        throw await this.notStarted(paid);
+      return { ...this.started(paid.body), paid: laneText(lane, name) };
     }
   }
   async withScanTime(request2, payer, key, disclosureKey) {
     const challenge2 = await this.send(`/preflight/challenge?payer=${payer}`);
     if (!challenge2.res.ok)
-      this.notStarted(challenge2.res, challenge2.body);
+      throw await this.notStarted(challenge2);
     const nonce = String(challenge2.body.challenge);
     const signature = await privateKeyToAccount(key).signMessage({ message: preflightMessage(payer, Number(challenge2.body.chainId), nonce, request2.context ?? {}) });
-    const { res, body: body2 } = await this.send("/preflight", { method: "POST", headers: { "sapper-payment": "scan-time" }, body: JSON.stringify({ ...request2, disclosureKey, scanTime: { payer, challenge: nonce, signature } }) });
-    if (res.status !== 202)
-      this.notStarted(res, body2);
-    return { id: String(body2.id), chain: String(body2.chain ?? ""), paid: `with the scan time of ${getAddress(payer)}` };
+    const started = await this.send("/preflight", { method: "POST", headers: { "sapper-payment": "scan-time" }, body: JSON.stringify({ ...request2, disclosureKey, scanTime: { payer, challenge: nonce, signature } }) });
+    if (started.res.status !== 202)
+      throw await this.notStarted(started);
+    return { ...this.started(started.body), paid: `with the scan time of ${getAddress(payer)}` };
   }
   async sendApproval(key, tx, rpc2 = RPC[tx.chainId]) {
     if (!rpc2)
@@ -21116,11 +21169,11 @@ class Sapper {
     for (let attempt = 0;; attempt++) {
       const last = attempt === 3;
       try {
-        const { res, body: body2 } = await this.send(`/preflight/${id}`);
-        if (res.ok)
-          return body2;
-        if (res.status < 500 || last)
-          this.refused(res, body2);
+        const reply = await this.send(`/preflight/${id}`);
+        if (reply.res.ok && reply.json)
+          return reply.body;
+        if (reply.res.status < 500 || last)
+          throw this.refused(reply);
       } catch (err) {
         if (err instanceof Refused || last)
           throw err;
@@ -21217,8 +21270,12 @@ ${end}
 `).join(""));
 }
 async function run(env, io) {
+  const secrets = [env.SAPPER_TOKEN, env.SAPPER_PAYMENT_KEY?.trim().replace(/^0x/i, "")].map((s) => (s ?? "").trim()).filter((s) => s.length >= 8);
+  const scrub = (text) => secrets.reduce((t, s) => t.replace(new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "***"), text);
+  const line = (text) => io.log(scrub(text));
+  const say = (kind, message) => io.log(annotation(kind, scrub(message)));
   const error = (message) => {
-    io.log(annotation("error", message));
+    say("error", message);
     return 1;
   };
   const failOn = (env.SAPPER_FAIL_ON || "high").toLowerCase();
@@ -21233,7 +21290,7 @@ async function run(env, io) {
   const gh = fromEnv(env, env.GITHUB_TOKEN ?? "");
   const publish = new Publisher(gh, io.githubFetch);
   const sapper = new Sapper(api, io.sapperFetch);
-  const flush = () => publish.warnings.splice(0).forEach((w) => io.log(annotation("warning", w)));
+  const flush = () => publish.warnings.splice(0).forEach((w) => say("warning", w));
   const commenting = flag(env.SAPPER_COMMENT, true);
   let auth;
   let found;
@@ -21248,10 +21305,10 @@ async function run(env, io) {
     auth = found;
   else if (gh.fromFork) {
     const why = env.GITHUB_EVENT_NAME === "pull_request_target" ? "the workflow passed no token or payment-key for it" : "GitHub does not pass secrets to workflows run for forks";
-    io.log(annotation("notice", `Sapper skipped this pull request: it comes from a fork, and ${why}.`));
+    say("notice", `Sapper skipped this pull request: it comes from a fork, and ${why}.`);
     return 0;
   } else if (gh.author === "dependabot[bot]") {
-    io.log(annotation("notice", "Sapper skipped this pull request: Dependabot opened it, and GitHub does not pass Actions secrets to workflows run for Dependabot's pull requests."));
+    say("notice", "Sapper skipped this pull request: Dependabot opened it, and GitHub does not pass Actions secrets to workflows run for Dependabot's pull requests.");
     return 0;
   } else
     return error("Set token (a CI token from the Sapper console) or payment-key (a wallet that pays per run).");
@@ -21267,7 +21324,7 @@ async function run(env, io) {
       ...gh.pullRequest !== null ? { pullRequest: gh.pullRequest } : {},
       ...gh.runUrl ? { runUrl: gh.runUrl } : {}
     };
-    body2 = request(resolve2(env.SAPPER_DIRECTORY || "."), env.SAPPER_CONFIG || "sapper.json", context, (w) => io.log(annotation("warning", w)));
+    body2 = request(resolve2(env.SAPPER_DIRECTORY || "."), env.SAPPER_CONFIG || "sapper.json", context, (w) => say("warning", w));
     if (chainId)
       body2 = { ...body2, chainId };
   } catch (err) {
@@ -21285,21 +21342,29 @@ async function run(env, io) {
     } catch (err) {
       if (!(err instanceof Refused))
         throw err;
+      const why = scrub(err.message);
+      if (err instanceof NotOpen) {
+        say("notice", why);
+        await publish.finishCheck(check, "neutral", "Not open yet", why);
+        if (commenting)
+          await publish.upsertComment(refusal(why, gh.sha, "Not open yet"));
+        return 0;
+      }
       if (err instanceof NeedsApproval) {
         const steps = `Send this transaction from the paying wallet on chain ${err.approve.chainId}, then run the check again (or set approve-permit2: true): to ${err.approve.to}, data ${err.approve.data}`;
-        io.log(annotation("error", `${err.message} ${steps}`));
-        await publish.finishCheck(check, gh.runUrl ? "action_required" : "failure", "Waiting for a Permit2 approval", `${err.message}
+        say("error", `${why} ${steps}`);
+        await publish.finishCheck(check, gh.runUrl ? "action_required" : "failure", "Waiting for a Permit2 approval", `${why}
 
 ${steps}`, gh.runUrl || undefined);
         return 1;
       }
-      io.log(annotation("error", `Sapper did not start the check: ${err.message}`));
-      await publish.finishCheck(check, "failure", "Not started", err.message);
+      say("error", `Sapper did not start the check: ${why}`);
+      await publish.finishCheck(check, "failure", "Not started", why);
       if (commenting)
-        await publish.upsertComment(refusal(err.message, gh.sha));
+        await publish.upsertComment(refusal(why, gh.sha));
       return 1;
     }
-    io.log(`Sapper preflight ${started.id} started${started.chain ? ` on ${started.chain}` : ""}${started.paid ? `, paid ${started.paid}` : ", on your monthly compute budget"}.`);
+    line(`Sapper preflight ${started.id} started${started.chain ? ` on ${started.chain}` : ""}${started.paid ? `, paid ${started.paid}` : ", on your monthly compute budget"}.`);
     const reply = await sapper.wait(started.id, {
       timeoutMs: minutes * 60000,
       intervalMs: io.intervalMs ?? 1e4,
@@ -21315,12 +21380,12 @@ ${steps}`, gh.runUrl || undefined);
     setOutputs(env.GITHUB_OUTPUT, { result: result.status, "report-url": result.report, critical: String(result.findings.Critical), high: String(result.findings.High) });
     await publish.finishCheck(check, v.conclusion, v.title, text, result.report || undefined);
     await post(result);
-    io.log(`Sapper preflight: ${v.title}.${result.report ? ` ${result.report}` : ""}`);
+    line(`Sapper preflight: ${v.title}.${result.report ? ` ${result.report}` : ""}`);
     if (v.failed)
-      io.log(annotation("error", `Sapper confirmed a finding at or above ${failOn}. Open the sealed report: ${result.report}`));
+      say("error", `Sapper confirmed a finding at or above ${failOn}. Open the sealed report: ${result.report}`);
     return v.failed ? 1 : 0;
   } catch (err) {
-    io.log(annotation("error", `Sapper preflight stopped: ${err instanceof Error ? err.message : String(err)}`));
+    say("error", `Sapper preflight stopped: ${err instanceof Error ? err.message : String(err)}`);
     await publish.finishCheck(check, "failure", "Check did not finish", UNFINISHED);
     if (commenting)
       await publish.upsertComment(refusal(UNFINISHED, gh.sha, "Check did not finish"));

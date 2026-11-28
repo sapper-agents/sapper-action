@@ -7,7 +7,7 @@ import { ConfigError, request } from "./config";
 import { fromEnv, Publisher } from "./github";
 import { comment, FAIL_ON, publicOnly, refusal, safeUrl, summary, verdict, type FailOn, type Preflight } from "./render";
 import { LANE_KINDS, type LaneKind } from "./pay";
-import { dollarUnits, NeedsApproval, Refused, Sapper, type Auth, type Started } from "./sapper";
+import { dollarUnits, NeedsApproval, NotOpen, Refused, Sapper, type Auth, type Started } from "./sapper";
 
 type Env = NodeJS.ProcessEnv;
 type Io = { log: (line: string) => void; sapperFetch?: typeof fetch; githubFetch?: typeof fetch; intervalMs?: number; retryMs?: number };
@@ -83,10 +83,15 @@ function setOutputs(file: string | undefined, values: Record<string, string>) {
 }
 
 // Returns the exit code: 1 when a confirmed finding reaches the fail-on severity, Sapper refused the request or
-// the check stopped on an error, 0 otherwise.
+// the check stopped on an error, 0 otherwise, including before pull request checks open.
 export async function run(env: Env, io: Io): Promise<number> {
+  // Sapper's text is shown as it comes, except for a secret it might echo back.
+  const secrets = [env.SAPPER_TOKEN, env.SAPPER_PAYMENT_KEY?.trim().replace(/^0x/i, "")].map((s) => (s ?? "").trim()).filter((s) => s.length >= 8);
+  const scrub = (text: string) => secrets.reduce((t, s) => t.replace(new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "***"), text);
+  const line = (text: string) => io.log(scrub(text));
+  const say = (kind: "error" | "warning" | "notice", message: string) => io.log(annotation(kind, scrub(message)));
   const error = (message: string) => {
-    io.log(annotation("error", message));
+    say("error", message);
     return 1;
   };
   const failOn = (env.SAPPER_FAIL_ON || "high").toLowerCase() as FailOn;
@@ -99,7 +104,7 @@ export async function run(env: Env, io: Io): Promise<number> {
   const gh = fromEnv(env, env.GITHUB_TOKEN ?? "");
   const publish = new Publisher(gh, io.githubFetch);
   const sapper = new Sapper(api, io.sapperFetch);
-  const flush = () => publish.warnings.splice(0).forEach((w) => io.log(annotation("warning", w)));
+  const flush = () => publish.warnings.splice(0).forEach((w) => say("warning", w));
   const commenting = flag(env.SAPPER_COMMENT, true);
 
   let auth: Auth;
@@ -113,10 +118,10 @@ export async function run(env: Env, io: Io): Promise<number> {
   if (found) auth = found;
   else if (gh.fromFork) {
     const why = env.GITHUB_EVENT_NAME === "pull_request_target" ? "the workflow passed no token or payment-key for it" : "GitHub does not pass secrets to workflows run for forks";
-    io.log(annotation("notice", `Sapper skipped this pull request: it comes from a fork, and ${why}.`));
+    say("notice", `Sapper skipped this pull request: it comes from a fork, and ${why}.`);
     return 0;
   } else if (gh.author === "dependabot[bot]") {
-    io.log(annotation("notice", "Sapper skipped this pull request: Dependabot opened it, and GitHub does not pass Actions secrets to workflows run for Dependabot's pull requests."));
+    say("notice", "Sapper skipped this pull request: Dependabot opened it, and GitHub does not pass Actions secrets to workflows run for Dependabot's pull requests.");
     return 0;
   } else return error("Set token (a CI token from the Sapper console) or payment-key (a wallet that pays per run).");
 
@@ -131,7 +136,7 @@ export async function run(env: Env, io: Io): Promise<number> {
       ...(gh.pullRequest !== null ? { pullRequest: gh.pullRequest } : {}),
       ...(gh.runUrl ? { runUrl: gh.runUrl } : {}),
     };
-    body = request(resolve(env.SAPPER_DIRECTORY || "."), env.SAPPER_CONFIG || "sapper.json", context, (w) => io.log(annotation("warning", w)));
+    body = request(resolve(env.SAPPER_DIRECTORY || "."), env.SAPPER_CONFIG || "sapper.json", context, (w) => say("warning", w));
     if (chainId) body = { ...body, chainId };
   } catch (err) {
     return error((err as Error).message);
@@ -147,19 +152,27 @@ export async function run(env: Env, io: Io): Promise<number> {
       started = await sapper.start(body, auth);
     } catch (err) {
       if (!(err instanceof Refused)) throw err;
+      const why = scrub(err.message);
+      // Nothing ran and nothing is wrong with the pull request, so the check is neutral and the job passes.
+      if (err instanceof NotOpen) {
+        say("notice", why);
+        await publish.finishCheck(check, "neutral", "Not open yet", why);
+        if (commenting) await publish.upsertComment(refusal(why, gh.sha, "Not open yet"));
+        return 0;
+      }
       if (err instanceof NeedsApproval) {
         const steps = `Send this transaction from the paying wallet on chain ${err.approve.chainId}, then run the check again (or set approve-permit2: true): to ${err.approve.to}, data ${err.approve.data}`;
-        io.log(annotation("error", `${err.message} ${steps}`));
+        say("error", `${why} ${steps}`);
         // action_required sends the reader to details_url; without the workflow run's link there is nowhere to send them.
-        await publish.finishCheck(check, gh.runUrl ? "action_required" : "failure", "Waiting for a Permit2 approval", `${err.message}\n\n${steps}`, gh.runUrl || undefined);
+        await publish.finishCheck(check, gh.runUrl ? "action_required" : "failure", "Waiting for a Permit2 approval", `${why}\n\n${steps}`, gh.runUrl || undefined);
         return 1;
       }
-      io.log(annotation("error", `Sapper did not start the check: ${err.message}`));
-      await publish.finishCheck(check, "failure", "Not started", err.message);
-      if (commenting) await publish.upsertComment(refusal(err.message, gh.sha));
+      say("error", `Sapper did not start the check: ${why}`);
+      await publish.finishCheck(check, "failure", "Not started", why);
+      if (commenting) await publish.upsertComment(refusal(why, gh.sha));
       return 1;
     }
-    io.log(`Sapper preflight ${started.id} started${started.chain ? ` on ${started.chain}` : ""}${started.paid ? `, paid ${started.paid}` : ", on your monthly compute budget"}.`);
+    line(`Sapper preflight ${started.id} started${started.chain ? ` on ${started.chain}` : ""}${started.paid ? `, paid ${started.paid}` : ", on your monthly compute budget"}.`);
 
     const reply = await sapper.wait(started.id, {
       timeoutMs: minutes * 60_000,
@@ -175,11 +188,11 @@ export async function run(env: Env, io: Io): Promise<number> {
     setOutputs(env.GITHUB_OUTPUT, { result: result.status, "report-url": result.report, critical: String(result.findings.Critical), high: String(result.findings.High) });
     await publish.finishCheck(check, v.conclusion, v.title, text, result.report || undefined);
     await post(result);
-    io.log(`Sapper preflight: ${v.title}.${result.report ? ` ${result.report}` : ""}`);
-    if (v.failed) io.log(annotation("error", `Sapper confirmed a finding at or above ${failOn}. Open the sealed report: ${result.report}`));
+    line(`Sapper preflight: ${v.title}.${result.report ? ` ${result.report}` : ""}`);
+    if (v.failed) say("error", `Sapper confirmed a finding at or above ${failOn}. Open the sealed report: ${result.report}`);
     return v.failed ? 1 : 0;
   } catch (err) {
-    io.log(annotation("error", `Sapper preflight stopped: ${err instanceof Error ? err.message : String(err)}`));
+    say("error", `Sapper preflight stopped: ${err instanceof Error ? err.message : String(err)}`);
     await publish.finishCheck(check, "failure", "Check did not finish", UNFINISHED);
     if (commenting) await publish.upsertComment(refusal(UNFINISHED, gh.sha, "Check did not finish"));
     return 1;

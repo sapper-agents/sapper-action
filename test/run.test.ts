@@ -24,7 +24,7 @@ type Call = { method: string; path: string; headers: Record<string, string>; bod
 
 // Sapper's API as the action sees it: POST /preflight, then the run's status until it finishes. `poll` answers
 // the nth status request instead of `statuses`.
-function sapperApi(opts: { statuses: Preflight[]; start?: (call: Call) => Response; poll?: (n: number) => Response; disclosure?: () => Response }) {
+function sapperApi(opts: { statuses: Preflight[]; start?: (call: Call) => Response; poll?: (n: number) => Response; disclosure?: () => Response; status?: () => Response }) {
   const calls: Call[] = [];
   let polls = 0;
   const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -32,6 +32,8 @@ function sapperApi(opts: { statuses: Preflight[]; start?: (call: Call) => Respon
     const call: Call = { method: init?.method ?? "GET", path: u.pathname + u.search, headers: Object.fromEntries(new Headers(init?.headers).entries()), body: init?.body ? JSON.parse(String(init.body)) : null };
     calls.push(call);
     if (u.pathname === "/chains") return Response.json({ chains: [{ id: 4663, name: "Robinhood Chain" }] });
+    // Production's /status, trimmed: what tells Sapper's API apart from another server.
+    if (u.pathname === "/status") return opts.status ? opts.status() : Response.json({ ok: true, updatedAt: "2026-11-28T18:56:51.223Z", components: [{ id: "api", name: "Workspace API", status: "operational" }] });
     if (u.pathname === "/disclosure/message") return opts.disclosure ? opts.disclosure() : Response.json({ message: "Open my Sapper reports" });
     if (u.pathname === "/preflight" && call.method === "POST") return opts.start ? opts.start(call) : Response.json({ id: "run-1", chain: "Robinhood Chain" }, { status: 202 });
     if (u.pathname === "/preflight/run-1") return opts.poll ? opts.poll(polls++) : Response.json(opts.statuses[Math.min(polls++, opts.statuses.length - 1)]);
@@ -280,7 +282,7 @@ describe("a check that stops on an error still finishes", () => {
     expect(await run(w.env, io(sapper, github, logs))).toBe(1);
     expect(sapper.calls.filter((c) => c.path === "/preflight/run-1")).toHaveLength(5);
     expect(stopped(github)).not.toContain("503");
-    expect(logs.join("\n")).toContain("::error::Sapper preflight stopped: Sapper answered 503.");
+    expect(logs.join("\n")).toContain("::error::Sapper preflight stopped: Sapper is unavailable (HTTP 503). Run the check again; https://sapperagents.com/status shows whether Sapper is running.");
     expect(readFileSync(w.files.output, "utf8")).toBe("");
   });
 
@@ -345,7 +347,7 @@ describe("what reaches GitHub", () => {
   });
 
   test("a message from Sapper cannot start a workflow command of its own", async () => {
-    const sapper = sapperApi({ statuses: [], start: () => Response.json({ error: "Revoked.\n::warning::injected\r50%" }, { status: 401 }) });
+    const sapper = sapperApi({ statuses: [], start: () => Response.json({ error: "Revoked.\n::warning::injected\r50%" }, { status: 400 }) });
     const logs: string[] = [];
     expect(await run(workflow({ SAPPER_TOKEN: "revoked" }).env, io(sapper, githubApi(), logs))).toBe(1);
     expect(logs.some((l) => /[\r\n]/.test(l))).toBe(false);
@@ -367,17 +369,6 @@ describe("what reaches GitHub", () => {
     expect(await run(workflow({ SAPPER_TOKEN: "ci-token", GITHUB_TOKEN: "ghp_personal" }).env, io(sapperApi({ statuses: [preflight("passed")] }), github, logs))).toBe(0);
     expect(github.comments.map((c) => c.body.split("\n")[2])).toEqual(["old", "**Sapper preflight · No confirmed findings**"]);
     expect(logs.join("\n")).not.toContain("::warning::");
-  });
-
-  test("before pull request checks open, the comment says so and links the status page", async () => {
-    const sapper = sapperApi({ statuses: [], start: () => new Response("404 Not Found", { status: 404, headers: { "content-type": "text/plain" } }) });
-    const github = githubApi();
-    const logs: string[] = [];
-    expect(await run(workflow({ SAPPER_TOKEN: "ci-token" }).env, io(sapper, github, logs))).toBe(1);
-    for (const text of [github.comments[0]!.body, logs.join("\n")]) {
-      expect(text).toContain("Pull request checks are not open yet.");
-      expect(text).toContain("https://sapperagents.com/status");
-    }
   });
 });
 
@@ -481,6 +472,107 @@ describe("paying per run, checked before the wallet signs or sends", () => {
     expect(shown).not.toContain("rpc-secret");
     expect(shown).not.toContain("127.0.0.1");
     expect(shown).not.toContain(privateKeyToAccount(PAYMENT_KEY).address);
+  });
+});
+
+describe("a 404 on start", () => {
+  const plain404 = () => new Response("404 Not Found", { status: 404, headers: { "content-type": "text/plain" } });
+
+  test("from Sapper's API means checks are not open yet: neutral, a notice and a short comment, and the job passes", async () => {
+    const sapper = sapperApi({ statuses: [], start: plain404 });
+    const github = githubApi();
+    const logs: string[] = [];
+    const w = workflow({ SAPPER_TOKEN: "ci-token" });
+    expect(await run(w.env, io(sapper, github, logs))).toBe(0);
+    const notOpen = "Pull request checks are not open yet, so nothing ran. They open with Sapper's Elysium release; https://sapperagents.com/status shows what runs today.";
+    expect(logs).toEqual([`::notice::${notOpen}`]);
+    expect(checkPatches(github)).toMatchObject([{ conclusion: "neutral", output: { title: "Not open yet", summary: notOpen } }]);
+    expect(github.comments.map((c) => c.body)).toEqual([`<!-- sapper-preflight -->\n\n**Sapper preflight · Not open yet**\n\n${notOpen}\n\n<sub>Commit \`a1b2c3d\`</sub>\n`]);
+    expect(readFileSync(w.files.output, "utf8")).toBe("");
+    expect(sapper.calls.filter((c) => c.path === "/status")).toHaveLength(1);
+  });
+
+  test("from anything else names api-url and fails", async () => {
+    for (const status of [() => plain404(), () => Response.json({ ok: "yes" }), () => new Response("<html>hello</html>", { headers: { "content-type": "text/html" } })]) {
+      const logs: string[] = [];
+      const github = githubApi();
+      expect(await run(workflow({ SAPPER_TOKEN: "ci-token" }).env, io(sapperApi({ statuses: [], start: plain404, status }), github, logs))).toBe(1);
+      expect(logs).toEqual(["::error::Sapper did not start the check: https://api.sapper.test does not answer like Sapper's API: it has no /preflight, and its /status is not Sapper's. Check api-url."]);
+      expect(checkPatches(github)[0]!.conclusion).toBe("failure");
+    }
+  });
+
+  test("with an error or message of its own shows that text", async () => {
+    for (const body of [{ error: "This workspace was closed." }, { message: "This workspace was closed." }]) {
+      const sapper = sapperApi({ statuses: [], start: () => Response.json(body, { status: 404 }) });
+      const logs: string[] = [];
+      expect(await run(workflow({ SAPPER_TOKEN: "ci-token" }).env, io(sapper, githubApi(), logs))).toBe(1);
+      expect(logs).toEqual(["::error::Sapper did not start the check: This workspace was closed."]);
+      expect(sapper.calls.some((c) => c.path === "/status")).toBe(false);
+    }
+  });
+});
+
+describe("a refusal says what to do next", () => {
+  const started = async (start: () => Response, env: Record<string, string> = { SAPPER_TOKEN: "ci-token-123456" }) => {
+    const logs: string[] = [];
+    const github = githubApi();
+    const code = await run(workflow(env).env, io(sapperApi({ statuses: [preflight("passed")], start }), github, logs));
+    return { code, logs, github, text: [...logs, ...github.comments.map((c) => c.body), JSON.stringify(checkPatches(github))].join("\n") };
+  };
+
+  test("401 and 403: the CI token was refused, so check the token secret", async () => {
+    const hint = "Check the secret passed as token: it must hold a CI token from the Sapper console that has not been revoked.";
+    expect((await started(() => Response.json({ error: "This CI token is not valid or was revoked." }, { status: 401 }))).logs).toEqual([`::error::Sapper did not start the check: This CI token is not valid or was revoked. ${hint}`]);
+    expect((await started(() => new Response(null, { status: 401 }))).logs).toEqual([`::error::Sapper did not start the check: Sapper refused the CI token. ${hint}`]);
+    expect((await started(() => new Response(null, { status: 403 }))).logs).toEqual([`::error::Sapper did not start the check: Sapper refused the CI token. ${hint}`]);
+    const noContract = "CI tokens run on the monthly compute budget that comes with a watched contract, and this account has none. Register a contract in the console, or pay per run.";
+    expect((await started(() => Response.json({ error: noContract }, { status: 403 }))).logs).toEqual([`::error::Sapper did not start the check: ${noContract}`]);
+  });
+
+  test("429: the account's limit or monthly budget, retry later", async () => {
+    expect((await started(() => new Response("Too Many Requests", { status: 429 }))).logs).toEqual([
+      "::error::Sapper did not start the check: Sapper is limiting this account: too many checks are running, or this month's compute budget is used up. Run the check again later, or check the budget in the Sapper console.",
+    ]);
+    const budget = "This month's compute budget is used up. It resets on the first of the month (UTC); until then, pay per run.";
+    expect((await started(() => Response.json({ error: budget }, { status: 429 }))).logs).toEqual([`::error::Sapper did not start the check: ${budget}`]);
+  });
+
+  test("a 5xx or a reply that is not JSON: Sapper is unavailable, see the status page", async () => {
+    for (const reply of [() => new Response("<!DOCTYPE html><title>502: Bad gateway</title>", { status: 502, headers: { "content-type": "text/html" } }), () => new Response("<html>teapot</html>", { status: 418 })]) {
+      const { code, logs } = await started(reply);
+      expect(code).toBe(1);
+      expect(logs[0]).toMatch(/^::error::Sapper did not start the check: Sapper is unavailable \(HTTP (502|418)\)\. Run the check again; https:\/\/sapperagents\.com\/status shows whether Sapper is running\.$/);
+    }
+  });
+
+  test("an unexpected 2xx is an unexpected reply", async () => {
+    expect((await started(() => Response.json({ id: "run-1" }))).logs).toEqual(["::error::Sapper did not start the check: Sapper sent an unexpected reply (HTTP 200). Check that api-url is Sapper's API."]);
+  });
+
+  test("a refused connection or a name that does not resolve names the host and api-url", async () => {
+    for (const [code, said] of [["ECONNREFUSED", "api.sapper.test refused the connection"], ["ENOTFOUND", "api.sapper.test does not resolve"]]) {
+      const { logs } = await started(() => {
+        throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect"), { code }) });
+      });
+      expect(logs).toEqual([`::error::Sapper preflight stopped: Could not reach Sapper: ${said}. Check api-url.`]);
+    }
+  });
+
+  test("a start without a run id the action can follow stops instead of polling", async () => {
+    const { code, logs } = await started(() => Response.json({ id: "../../me" }, { status: 202 }));
+    expect(code).toBe(1);
+    expect(logs).toEqual(["::error::Sapper preflight stopped: Sapper accepted the check but sent no run id the action can follow. Its result appears in the Sapper console under Pull requests."]);
+  });
+
+  test("the token or payment key never reaches the log or GitHub, even when Sapper echoes it", async () => {
+    const token = await started((() => Response.json({ error: "Bad token Bearer ci-token-123456 here" }, { status: 400 })) as () => Response);
+    expect(token.text).toContain("Bad token Bearer *** here");
+    expect(token.text).not.toContain("ci-token-123456");
+
+    const key = await started(() => Response.json({ error: `key ${PAYMENT_KEY.toUpperCase().replace("0X", "0x")} and ${PAYMENT_KEY.slice(2)}` }, { status: 400 }), { SAPPER_PAYMENT_KEY: PAYMENT_KEY, SAPPER_DISCLOSURE_KEY: "x".repeat(43) });
+    expect(key.text).not.toContain(PAYMENT_KEY.slice(2));
+    expect(key.text.toLowerCase()).not.toContain(PAYMENT_KEY.slice(2));
   });
 });
 

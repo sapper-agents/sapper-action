@@ -63,7 +63,7 @@ inputs:
 
 outputs:
   result:
-    description: passed, found, advisory or incomplete.
+    description: passed, found, advisory or incomplete. Empty when the run ends without a result.
     value: ${{ steps.sapper.outputs.result }}
   report-url:
     description: The run in the Sapper console, where the sealed report opens.
