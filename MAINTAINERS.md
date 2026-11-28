@@ -10,7 +10,7 @@ Last synced from monorepo commit `a092cbedc4a13ddfdff8726decb09cdaddfa164f`.
 |---|---|
 | `action.yml`, `src/`, `dist/`, `example/` | the same paths under `integrations/github-action/` |
 | `package.json`, `README.md`, `tsconfig.json` | the same files, with this repository's metadata, test setup and availability note added |
-| `src/pay.ts` | the same code; its comments name the sibling copies by their public paths in sapper-sdk, where the monorepo copy names monorepo paths |
+| `src/pay.ts` | the same code. This copy is sapper-sdk's `agents/typescript/client/src/pay.ts` byte for byte, so its comments name public paths where the monorepo copy names monorepo paths |
 | `bun.lock`, `.gitignore`, `test/`, `LICENSE`, `MAINTAINERS.md`, `.github/` | kept here |
 
 ## Syncing
@@ -19,6 +19,8 @@ Last synced from monorepo commit `a092cbedc4a13ddfdff8726decb09cdaddfa164f`.
 git -C <monorepo> archive <commit> integrations/github-action | tar -x --strip-components=2 -C .
 # Keep this repository's versions of these files, then merge any code change in them by hand.
 git checkout -- package.json README.md tsconfig.json bun.lock .gitignore src/pay.ts
+# src/pay.ts changes only by copying sapper-sdk's agent client copy over it.
+cmp src/pay.ts <sapper-sdk>/agents/typescript/client/src/pay.ts
 # Nothing private may come back in a comment.
 ! grep -rnE "integrations/|services/|web/" src action.yml example README.md
 bun install --frozen-lockfile && bun run typecheck && bun test && bun run build
