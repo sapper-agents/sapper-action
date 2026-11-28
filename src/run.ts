@@ -10,7 +10,7 @@ import { LANE_KINDS, type LaneKind } from "./pay";
 import { dollarUnits, NeedsApproval, NotOpen, Refused, Sapper, type Auth, type Started } from "./sapper";
 
 type Env = NodeJS.ProcessEnv;
-type Io = { log: (line: string) => void; sapperFetch?: typeof fetch; githubFetch?: typeof fetch; intervalMs?: number; retryMs?: number };
+type Io = { log: (line: string) => void; sapperFetch?: typeof fetch; githubFetch?: typeof fetch; intervalMs?: number; retryMs?: number; timeoutMs?: number };
 
 const CHECK = "Sapper preflight";
 const UNFINISHED = "Sapper could not finish this check, so nothing is confirmed either way. The job log says what stopped it. Run the check again; if it stops again, see https://sapperagents.com/status.";
@@ -71,6 +71,8 @@ export function authFromEnv(env: Env): Auth | string | null {
   }
   return null;
 }
+
+const isObject = (v: unknown) => typeof v === "object" && v !== null;
 
 function write(file: string | undefined, text: string) {
   if (file) appendFileSync(file, text);
@@ -141,10 +143,11 @@ export async function run(env: Env, io: Io): Promise<number> {
   } catch (err) {
     return error((err as Error).message);
   }
+  const declared = { contracts: body.contracts.map((c) => c.name), rules: body.rules.length };
 
   const check = await publish.startCheck(CHECK);
-  const post = async (p: Preflight) => {
-    if (commenting) await publish.upsertComment(comment(p, { failOn, sha: gh.sha }));
+  const post = async (p: Preflight, waited?: number) => {
+    if (commenting) await publish.upsertComment(comment(p, { failOn, sha: gh.sha, declared, waited }));
   };
   try {
     let started: Started;
@@ -175,19 +178,22 @@ export async function run(env: Env, io: Io): Promise<number> {
     line(`Sapper preflight ${started.id} started${started.chain ? ` on ${started.chain}` : ""}${started.paid ? `, paid ${started.paid}` : ", on your monthly compute budget"}.`);
 
     const reply = await sapper.wait(started.id, {
-      timeoutMs: minutes * 60_000,
+      timeoutMs: io.timeoutMs ?? minutes * 60_000,
       intervalMs: io.intervalMs ?? 10_000,
       retryMs: io.retryMs,
       onChange: async (p) => (p.status === "queued" || p.status === "scanning" ? post(p) : undefined),
     });
-    if (!reply.findings || typeof reply.findings !== "object") throw new Error("Sapper's finished reply carried no findings.");
-    const result = publicOnly(reply);
+    // Counts decide a pass or a failure, so a reply that should carry them and does not is never read as a pass.
+    if ((reply.status === "passed" || reply.status === "found") && !isObject(reply.findings)) throw new Error("Sapper's finished reply carried no findings.");
+    const waited = reply.status === "incomplete" && reply.timedOut ? minutes : undefined;
+    const result = publicOnly(reply, declared);
     const v = verdict(result, failOn);
-    const text = summary(result, { failOn, sha: gh.sha });
+    const text = summary(result, { failOn, sha: gh.sha, waited });
     write(env.GITHUB_STEP_SUMMARY, text);
     setOutputs(env.GITHUB_OUTPUT, { result: result.status, "report-url": result.report, critical: String(result.findings.Critical), high: String(result.findings.High) });
     await publish.finishCheck(check, v.conclusion, v.title, text, result.report || undefined);
-    await post(result);
+    await post(result, waited);
+    if (waited) say("warning", `Sapper did not finish within timeout-minutes (${minutes}). The check keeps running, and its result appears in the Sapper console under Pull requests. Raise timeout-minutes to wait longer.`);
     line(`Sapper preflight: ${v.title}.${result.report ? ` ${result.report}` : ""}`);
     if (v.failed) say("error", `Sapper confirmed a finding at or above ${failOn}. Open the sealed report: ${result.report}`);
     return v.failed ? 1 : 0;

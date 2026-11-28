@@ -20624,18 +20624,22 @@ function safeUrl(value) {
   const href = url.href.replace(/\(/g, "%28").replace(/\)/g, "%29");
   return href.length <= 2048 ? href : "";
 }
-function publicOnly(p) {
+var count2 = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
+function publicOnly(p, declared) {
   const n = (s) => Math.max(0, Math.floor(Number(p.findings?.[s] ?? 0)) || 0);
+  const contracts = (Array.isArray(p.contracts) ? p.contracts : []).map(String).filter((c) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(c));
+  const chainId = count2(p.chainId);
   return {
-    id: String(p.id),
+    id: String(p.id ?? ""),
     status: p.status,
-    chainId: Number(p.chainId),
+    ...chainId ? { chainId } : {},
     ...typeof p.chain === "string" && /^[A-Za-z0-9 .()-]{1,40}$/.test(p.chain) ? { chain: p.chain } : {},
-    forkBlock: p.forkBlock === null ? null : Number(p.forkBlock),
-    contracts: (p.contracts ?? []).map(String).filter((c) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(c)),
-    rules: Number(p.rules) || 0,
+    forkBlock: count2(p.forkBlock),
+    contracts: contracts.length ? contracts : declared?.contracts ?? [],
+    rules: count2(p.rules) ?? declared?.rules ?? 0,
     findings: { Critical: n("Critical"), High: n("High"), Medium: n("Medium"), Low: n("Low") },
-    report: safeUrl(p.report)
+    report: safeUrl(p.report),
+    ...p.reason === "hypercore" ? { reason: p.reason } : {}
   };
 }
 var total = (p) => SEVERITIES2.reduce((sum, s) => sum + p.findings[s], 0);
@@ -20661,11 +20665,11 @@ function verdict(raw, failOn) {
   return { conclusion: "neutral", failed: false, title: "Checking" };
 }
 var list = (names) => names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-var code = (names) => list(names.map((n) => `\`${n}\``));
-var chainOf = (p) => p.chain ?? `chain ${p.chainId}`;
-var where = (p) => `a private fork of ${chainOf(p)}${p.forkBlock !== null ? ` at block ${p.forkBlock.toLocaleString("en-US")}` : ""}`;
+var code = (names) => names.length ? list(names.map((n) => `\`${n}\``)) : "your contracts";
+var chainOf = (p) => p.chain ?? (p.chainId ? `chain ${p.chainId}` : "");
+var where = (p) => `a private fork${chainOf(p) ? ` of ${chainOf(p)}` : ""}${p.forkBlock !== null ? ` at block ${p.forkBlock.toLocaleString("en-US")}` : ""}`;
 var rulesText = (n) => n === 0 ? "with no declared rules, so only value moved to an outside account counts" : `against your ${n === 1 ? "rule" : `${n} rules`}`;
-function body(p, failOn) {
+function body(p, failOn, waited) {
   const them = p.contracts.length === 1 ? "it" : "them";
   const link = p.report ? `[Open the run in the Sapper console](${p.report})` : "";
   switch (p.status) {
@@ -20686,10 +20690,12 @@ function body(p, failOn) {
       ];
     case "advisory":
       return [
-        `Sapper deployed ${code(p.contracts)} on ${where(p)} and attacked ${them} ${rulesText(p.rules)}. The attack path it found calls HyperCore, which a fork cannot copy, so nothing was confirmed.`,
+        `Sapper deployed ${code(p.contracts)} on ${where(p)} and attacked ${them} ${rulesText(p.rules)}. ${p.reason === "hypercore" ? "The attack path it found calls HyperCore, which a fork cannot copy" : "It found an attack path that a fork cannot replay"}, so nothing was confirmed.`,
         `The advisory is sealed to your disclosure key.${link ? ` ${link} to read it.` : ""}`
       ];
     case "incomplete":
+      if (waited)
+        return [`The check did not finish within timeout-minutes (${waited}), so nothing is confirmed yet. It keeps running, and its result appears in the Sapper console.${link ? ` ${link}.` : ""}`];
       return [`The check stopped before it reached a result, so nothing is confirmed either way. Run it again, or check your compute budget in the console.${link ? ` ${link}.` : ""}`];
     default:
       return [`Sapper is deploying ${code(p.contracts)} on ${where(p)} and attacking ${them} ${rulesText(p.rules)}. This comment updates when the check finishes.`];
@@ -20698,17 +20704,17 @@ function body(p, failOn) {
 var commit = (sha) => sha ? `Commit \`${sha.slice(0, 7)}\`` : "";
 var footer = (sha, where2) => `<sub>${[commit(sha), `This ${where2} shows counts only. The details stay in your sealed report.`].filter(Boolean).join(" · ")}</sub>`;
 function comment(raw, opts) {
-  const p = publicOnly(raw);
+  const p = publicOnly(raw, opts.declared);
   const v = verdict(p, opts.failOn);
-  return [MARKER, `**Sapper preflight · ${v.title}**`, ...body(p, opts.failOn), footer(opts.sha, "comment")].join(`
+  return [MARKER, `**Sapper preflight · ${v.title}**`, ...body(p, opts.failOn, opts.waited), footer(opts.sha, "comment")].join(`
 
 `) + `
 `;
 }
 function summary(raw, opts) {
-  const p = publicOnly(raw);
+  const p = publicOnly(raw, opts.declared);
   const v = verdict(p, opts.failOn);
-  return [`## Sapper preflight · ${v.title}`, ...body(p, opts.failOn), footer(opts.sha, "summary")].join(`
+  return [`## Sapper preflight · ${v.title}`, ...body(p, opts.failOn, opts.waited), footer(opts.sha, "summary")].join(`
 
 `) + `
 `;
@@ -21193,7 +21199,7 @@ class Sapper {
         await opts.onChange?.(p);
       }
       if (Date.now() > deadline)
-        return { ...p, status: "incomplete" };
+        return { ...p, status: "incomplete", timedOut: true };
       await sleep(opts.intervalMs);
     }
   }
@@ -21258,6 +21264,7 @@ function authFromEnv(env) {
   }
   return null;
 }
+var isObject3 = (v) => typeof v === "object" && v !== null;
 function write(file, text) {
   if (file)
     appendFileSync(file, text);
@@ -21330,10 +21337,11 @@ async function run(env, io) {
   } catch (err) {
     return error(err.message);
   }
+  const declared = { contracts: body2.contracts.map((c) => c.name), rules: body2.rules.length };
   const check = await publish.startCheck(CHECK);
-  const post = async (p) => {
+  const post = async (p, waited) => {
     if (commenting)
-      await publish.upsertComment(comment(p, { failOn, sha: gh.sha }));
+      await publish.upsertComment(comment(p, { failOn, sha: gh.sha, declared, waited }));
   };
   try {
     let started;
@@ -21366,20 +21374,23 @@ ${steps}`, gh.runUrl || undefined);
     }
     line(`Sapper preflight ${started.id} started${started.chain ? ` on ${started.chain}` : ""}${started.paid ? `, paid ${started.paid}` : ", on your monthly compute budget"}.`);
     const reply = await sapper.wait(started.id, {
-      timeoutMs: minutes * 60000,
+      timeoutMs: io.timeoutMs ?? minutes * 60000,
       intervalMs: io.intervalMs ?? 1e4,
       retryMs: io.retryMs,
       onChange: async (p) => p.status === "queued" || p.status === "scanning" ? post(p) : undefined
     });
-    if (!reply.findings || typeof reply.findings !== "object")
+    if ((reply.status === "passed" || reply.status === "found") && !isObject3(reply.findings))
       throw new Error("Sapper's finished reply carried no findings.");
-    const result = publicOnly(reply);
+    const waited = reply.status === "incomplete" && reply.timedOut ? minutes : undefined;
+    const result = publicOnly(reply, declared);
     const v = verdict(result, failOn);
-    const text = summary(result, { failOn, sha: gh.sha });
+    const text = summary(result, { failOn, sha: gh.sha, waited });
     write(env.GITHUB_STEP_SUMMARY, text);
     setOutputs(env.GITHUB_OUTPUT, { result: result.status, "report-url": result.report, critical: String(result.findings.Critical), high: String(result.findings.High) });
     await publish.finishCheck(check, v.conclusion, v.title, text, result.report || undefined);
-    await post(result);
+    await post(result, waited);
+    if (waited)
+      say("warning", `Sapper did not finish within timeout-minutes (${minutes}). The check keeps running, and its result appears in the Sapper console under Pull requests. Raise timeout-minutes to wait longer.`);
     line(`Sapper preflight: ${v.title}.${result.report ? ` ${result.report}` : ""}`);
     if (v.failed)
       say("error", `Sapper confirmed a finding at or above ${failOn}. Open the sealed report: ${result.report}`);

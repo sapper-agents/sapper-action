@@ -475,6 +475,37 @@ describe("paying per run, checked before the wallet signs or sends", () => {
   });
 });
 
+// The text of everything a run published: summary, outputs, comments, check runs and log.
+const everything = (w: ReturnType<typeof workflow>, github: ReturnType<typeof githubApi>, logs: string[]) =>
+  [readFileSync(w.files.summary, "utf8"), readFileSync(w.files.output, "utf8"), ...github.comments.map((c) => c.body), JSON.stringify(checkPatches(github)), ...logs].join("\n");
+
+describe("a check that runs out of time", () => {
+  // The cold run's stand-in API: a start that carries only an id, then polls that never finish and carry no findings.
+  for (const reply of [{ status: "running" }, { id: "run-1", status: "scanning" }]) {
+    test(`ends incomplete, neutral and passing when the last reply is ${JSON.stringify(reply)}`, async () => {
+      const sapper = sapperApi({ statuses: [reply as unknown as Preflight], start: () => Response.json({ id: "run-1" }, { status: 202 }) });
+      const github = githubApi();
+      const logs: string[] = [];
+      const w = workflow({ SAPPER_TOKEN: "ci-token", SAPPER_TIMEOUT_MINUTES: "7" });
+      expect(await run(w.env, { ...io(sapper, github, logs), timeoutMs: 5 })).toBe(0);
+
+      expect(checkPatches(github)).toMatchObject([{ conclusion: "neutral", output: { title: "Check did not finish" } }]);
+      expect(outputs(w.files.output)).toEqual({ result: "incomplete", "report-url": "", critical: "0", high: "0" });
+      expect(logs).toContain("::warning::Sapper did not finish within timeout-minutes (7). The check keeps running, and its result appears in the Sapper console under Pull requests. Raise timeout-minutes to wait longer.");
+      expect(github.comments.at(-1)!.body).toContain("The check did not finish within timeout-minutes (7), so nothing is confirmed yet.");
+      const published = everything(w, github, logs);
+      for (const bad of ["NaN", "undefined", "``", "  on", "chain ,"]) expect(published).not.toContain(bad);
+    });
+  }
+
+  test("a check Sapper itself stopped says so, without blaming timeout-minutes", async () => {
+    const github = githubApi();
+    expect(await run(workflow({ SAPPER_TOKEN: "ci-token" }).env, io(sapperApi({ statuses: [preflight("incomplete")] }), github))).toBe(0);
+    expect(github.comments[0]!.body).toContain("The check stopped before it reached a result");
+    expect(github.comments[0]!.body).not.toContain("timeout-minutes");
+  });
+});
+
 describe("a 404 on start", () => {
   const plain404 = () => new Response("404 Not Found", { status: 404, headers: { "content-type": "text/plain" } });
 

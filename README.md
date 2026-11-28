@@ -111,7 +111,11 @@ The comment edited in place is the one the workflow's own token posted, as `gith
 
 `result` (`passed`, `found`, `advisory` or `incomplete`), `report-url`, `critical` and `high`. All four are empty when a run ends without a result, for example when Sapper refuses it or the action skips it.
 
-`incomplete` means the check stopped before a result, for example at `timeout-minutes`. Its check run is neutral and the job passes, so read `result` if a later step should treat it as a failure.
+`advisory` means Sapper found an attack path it could not replay on a fork, such as one that calls HyperCore, so nothing was confirmed. The advisory is sealed to your disclosure key.
+
+`incomplete` means the check stopped before a result. When the action stops waiting at `timeout-minutes`, the check keeps running and its result appears in the console under Pull requests.
+
+Both end with a neutral check run and a passing job, so read `result` if a later step should treat them as a failure.
 
 When Sapper answers that too many checks are running or this month's compute budget is used up, the job fails at once and does not retry. Run it again later, or pay per run.
 

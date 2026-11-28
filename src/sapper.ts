@@ -252,7 +252,9 @@ export class Sapper {
     }
   }
 
-  async wait(id: string, opts: { timeoutMs: number; intervalMs: number; retryMs?: number; onChange?: (p: Preflight) => Promise<void> }) {
+  // Polls until the check finishes or the deadline passes. At the deadline the last reply comes back as
+  // `incomplete` with `timedOut` set: the check itself keeps running on Sapper's side.
+  async wait(id: string, opts: { timeoutMs: number; intervalMs: number; retryMs?: number; onChange?: (p: Preflight) => Promise<void> }): Promise<Preflight & { timedOut?: true }> {
     const deadline = Date.now() + opts.timeoutMs;
     let last = "";
     while (true) {
@@ -262,7 +264,7 @@ export class Sapper {
         last = p.status;
         await opts.onChange?.(p);
       }
-      if (Date.now() > deadline) return { ...p, status: "incomplete" as const };
+      if (Date.now() > deadline) return { ...p, status: "incomplete", timedOut: true };
       await sleep(opts.intervalMs);
     }
   }

@@ -86,3 +86,31 @@ describe("the report link", () => {
     expect(comment(leaky, { failOn: "high" })).toContain("A staked Checker replayed each finding from scratch on a fresh fork.");
   });
 });
+
+describe("a reply with fields missing", () => {
+  // What the cold run's stand-in API answered: a status and counts, nothing else.
+  const bare = { id: "pf_1", status: "passed", findings: { Critical: 0, High: 0, Medium: 0, Low: 0 } } as unknown as Preflight;
+
+  test("renders without NaN or empty values, leaving out what it does not know", () => {
+    const text = summary(bare, { failOn: "high" });
+    expect(text).toContain("Sapper deployed your contracts on a private fork and attacked them with no declared rules");
+    for (const bad of ["NaN", "undefined", "``", "  ", "chain "]) expect(text).not.toContain(bad);
+    expect(Object.keys(publicOnly(bare)).sort()).toEqual(["contracts", "findings", "forkBlock", "id", "report", "rules", "status"]);
+  });
+
+  test("takes contracts and rules from the pull request's own config when the reply has none", () => {
+    const text = comment({ ...bare, chainId: 4663, forkBlock: "soon", rules: null } as unknown as Preflight, { failOn: "high", declared: { contracts: ["RewardsVault"], rules: 2 } });
+    expect(text).toContain("Sapper deployed `RewardsVault` on a private fork of chain 4663 and attacked it against your 2 rules.");
+    expect(comment({ ...bare, rules: 0, contracts: ["Vault"] }, { failOn: "high", declared: { contracts: ["RewardsVault"], rules: 2 } })).toContain("`Vault` on a private fork and attacked it with no declared rules");
+  });
+});
+
+describe("an advisory", () => {
+  test("names HyperCore only when Sapper says that is why nothing was confirmed", () => {
+    const advisory = { ...leaky, status: "advisory", findings: { Critical: 0, High: 0, Medium: 0, Low: 0 } } as Preflight;
+    expect(comment(advisory, { failOn: "high" })).toContain("It found an attack path that a fork cannot replay, so nothing was confirmed.");
+    expect(comment(advisory, { failOn: "high" })).not.toContain("HyperCore");
+    expect(comment({ ...advisory, reason: "hypercore" }, { failOn: "high" })).toContain("The attack path it found calls HyperCore, which a fork cannot copy, so nothing was confirmed.");
+    expect(publicOnly({ ...advisory, reason: "other" } as unknown as Preflight).reason).toBeUndefined();
+  });
+});
