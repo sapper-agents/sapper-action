@@ -1,4 +1,4 @@
-name: Sapper Preflight
+name: Sapper preflight
 description: Attack the contracts in every pull request on a private fork before they ship.
 author: Sapper
 branding:
@@ -7,7 +7,7 @@ branding:
 
 inputs:
   token:
-    description: CI token from the Sapper console. Runs on your monthly compute budget, or on your scan time with pay-with scan-time. Store it as a secret.
+    description: CI token from the Sapper console. Runs on your monthly compute budget, or on your scan time when pay-with is scan-time. Store it as a secret.
     required: false
   payment-key:
     description: Private key of a wallet that pays per run, from any lane Sapper offers that an EVM wallet can pay (USDC on Elysium or Base, $SAPR, or the home chain's own lane), or from its scan time. Store it as a secret.
@@ -19,7 +19,7 @@ inputs:
     description: The x402 lane a payment key pays on, one of base, elysium, sapr or home. Defaults to the first lane Sapper offers that the key can pay; $SAPR pays only when this is sapr.
     required: false
   max-price:
-    description: Most the action will pay for one run, in US dollars, when paying per run. Above 0 and at most 1,000; empty means 25. On the sapr lane it is checked against Sapper's own quote.
+    description: The most the action pays for one run, in US dollars, when paying per run. Above 0 and at most 1,000; empty means 25. On the sapr lane it is checked against Sapper's own quote.
     required: false
   approve-permit2:
     description: Whether to send the one Permit2 approval a lane on Elysium needs from the paying wallet, then pay. true or false; with false the run stops and prints the approval to send.
@@ -31,7 +31,7 @@ inputs:
     description: The chain the contracts deploy onto for the check, such as 4663 (Robinhood Chain) or 99901 (Elysium). Defaults to Sapper's home chain; another chain must be one Sapper watches.
     required: false
   disclosure-key:
-    description: When paying per run, the public key the report is sealed to, as 43 base64url characters without padding. It is the disclosure key an account registers in the Sapper console under Settings. Empty seals the report to the paying wallet's own key, which opens when that wallet signs in to the console.
+    description: When paying per run, the public key the report is sealed to, as 43 base64url characters without padding. It is the disclosure key an account registers in the Sapper console under Settings. Empty seals the report to the paying wallet's own key, and the report opens when that wallet signs in to the console.
     required: false
   config:
     description: Path to sapper.json inside working-directory.
@@ -55,7 +55,7 @@ inputs:
     description: true when an earlier step already ran forge build, otherwise false.
     default: "false"
   api-url:
-    description: Sapper API.
+    description: Sapper's API.
     default: https://api.sapperagents.com
   github-token:
     description: Token for the check run and the comment. Needs checks and pull-requests write. Empty writes neither.

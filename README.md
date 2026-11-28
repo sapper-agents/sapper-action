@@ -1,8 +1,8 @@
-# Sapper Preflight
+# Sapper preflight
 
 Sapper attacks the contracts in every pull request before they ship.
 
-**Availability.** Pull request checks open with Sapper's Elysium release, which brings Sapper to Elysium (chain 99901). Today Sapper runs on Robinhood Chain (chain 4663). Until checks open, a run posts a short note saying so, its check is neutral and the job passes; leave the check out of your required status checks until then. [sapperagents.com/status](https://sapperagents.com/status) shows what is running today.
+**Availability.** Pull request checks open with Sapper's Elysium release, which brings Sapper to Elysium (chain 99901). Today Sapper runs on Robinhood Chain (chain 4663). Until checks open, a run posts a short note saying so, its check is neutral and the job passes. Leave the check out of your required status checks for now. [sapperagents.com/status](https://sapperagents.com/status) shows what is running.
 
 The action builds your Foundry project and sends the compiled contracts to Sapper. Sapper deploys them from a fresh account on a private fork of its home chain (or another chain it watches, with `chain-id`), and its Breaker tries to break the rules you declare or move value to an outside account. A staked Checker replays anything it finds from scratch before your pull request hears about it.
 
@@ -78,7 +78,7 @@ A rule compares two values, each a view call or a constant:
 ]
 ```
 
-`op` is one of `==`, `!=`, `>=`, `<=`, `>`, `<`. Each rule reads a contract the check deploys, or `$deployer`, as its target or an argument, so a check tests your code and nothing already live. With no rules, only value moved to the attacking account counts.
+`op` is one of `==`, `!=`, `>=`, `<=`, `>`, `<`. Each rule reads a contract the check deploys, or `$deployer`, as its target or an argument, so the check tests the code in this pull request. With no rules, only value moved to the attacking account counts.
 
 The [example project](example) holds a vault with a seeded bug, its `sapper.json` and its rules.
 
@@ -90,7 +90,7 @@ The [example project](example) holds a vault with a seeded bug, its `sapper.json
 | `payment-key` | | Private key of a wallet that pays per run instead. |
 | `pay-with` | `budget` with a token, `x402` with a key | `scan-time` pays from the scan time of the workspace (token) or the wallet (key). |
 | `lane` | first one offered, other than `sapr` | The lane a payment key pays on: `base`, `elysium`, `sapr` or `home`. $SAPR pays only when this is `sapr`. |
-| `max-price` | `25` | Most the action pays for one run, in US dollars: above 0 and at most 1,000. |
+| `max-price` | `25` | The most the action pays for one run, in US dollars: above 0 and at most 1,000. |
 | `approve-permit2` | `false` | Send the one Permit2 approval a lane on Elysium needs, then pay. |
 | `rpc-url` | the chain's public RPC | Endpoint for that approval. Pass it from a secret: a provider's URL usually carries your key. |
 | `chain-id` | Sapper's home chain | The chain the contracts deploy onto: `4663` for Robinhood Chain, `99901` for Elysium. Another chain must be one Sapper watches. |
@@ -102,7 +102,7 @@ The [example project](example) holds a vault with a seeded bug, its `sapper.json
 | `timeout-minutes` | `30` | How long to wait for the result: a whole number of minutes from 1 to 360. |
 | `foundry-version` | `stable` | Foundry version for `forge build`. |
 | `skip-build` | `false` | Set when an earlier step already built the project. |
-| `api-url` | `https://api.sapperagents.com` | Sapper API. |
+| `api-url` | `https://api.sapperagents.com` | Sapper's API. |
 | `github-token` | `${{ github.token }}` | Token for the check run and the comment. Needs `checks: write` and `pull-requests: write`. When it is empty, the run writes neither and warns. |
 
 The comment edited in place is the one the workflow's own token posted, as `github-actions[bot]`. With another `github-token`, a run edits that comment if the token is allowed to, and otherwise posts a new one.
@@ -132,7 +132,7 @@ When Sapper answers that too many checks are running or this month's compute bud
           max-price: "25"
 ```
 
-Each run pays Sapper's one-off price over [x402](https://www.x402.org), signed by that wallet on the first lane Sapper offers that it can pay other than `sapr`, or on the one `lane` names:
+Each run pays Sapper's one-off price over [x402](https://www.x402.org), signed by that wallet. It pays on the lane `lane` names or, when `lane` is empty, on the first lane Sapper offers that the wallet can pay, other than `sapr`:
 
 | `lane` | Pays with | Signed as |
 |---|---|---|
@@ -141,7 +141,11 @@ Each run pays Sapper's one-off price over [x402](https://www.x402.org), signed b
 | `base` | USDC on Base | a transfer authorization |
 | `home` | the home chain's own lane, where its dollar token takes transfer authorizations | a transfer authorization |
 
-`max-price` caps the price in US dollars. On the `sapr` lane the cap is checked against Sapper's own quote, so the amount of $SAPR the wallet signs follows that quote. Payment is taken only after your contracts deploy on the fork. When a Permit2 lane has no approval yet, the run stops before anything is charged and prints the one approval transaction to send from the paying wallet; `approve-permit2: true` sends it for you. Unless `disclosure-key` names another key, the report is sealed to the paying wallet's disclosure key; sign in to the console with that wallet to open it. Fund the wallet with what you expect to spend and nothing more.
+`max-price` caps the price in US dollars. On the `sapr` lane the cap is checked against Sapper's own quote, so the amount of $SAPR the wallet signs follows that quote. Payment is taken only after your contracts deploy on the fork. Fund the wallet with what you expect to spend and nothing more.
+
+When a Permit2 lane has no approval yet, the run stops before anything is charged and prints the one approval transaction to send from the paying wallet. `approve-permit2: true` sends it for you.
+
+Unless `disclosure-key` names another key, the report is sealed to the paying wallet's disclosure key. Sign in to the console with that wallet to open it.
 
 ## Paying with scan time
 
